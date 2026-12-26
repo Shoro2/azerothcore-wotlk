@@ -1412,6 +1412,32 @@ CheckGameObjectLoS = 1
 PreloadAllNonInstancedMapGrids = 0
 
 #
+#    WorldTier.Enable
+#        Description: Run a second, heroic copy of the open world beside the normal one. A character
+#                     plays in one of the two; creatures, players, ships and respawns never mix.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+WorldTier.Enable = 0
+
+#
+#    WorldTier.Maps
+#        Description: The open-world maps that exist twice, separated by spaces. A ship gets a copy when
+#                     every map of its route is listed.
+#        Default:     "0 1 369 530 571 727"
+
+WorldTier.Maps = "0 1 369 530 571 727"
+
+#
+#    WorldTier.ShareTerrain
+#        Description: Let the copy use the terrain, collision and path data of the normal map instead of
+#                     loading them again. Only used with MapUpdate.Threads of 0 or 1.
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled)
+
+WorldTier.ShareTerrain = 1
+
+#
 #     DontCacheRandomMovementPaths
 #        Description: Random movement paths (calculated using MoveMaps) can be cached to save cpu time,
 #                     but this may use up considerable amount of memory and can be prevented by setting this option to 1.

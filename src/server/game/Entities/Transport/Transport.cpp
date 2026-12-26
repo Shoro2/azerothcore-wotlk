@@ -712,7 +712,7 @@ void MotionTransport::DelayedTeleportTransport()
         }
     }
 
-    Map* newMap = sMapMgr->CreateBaseMap(newMapId);
+    Map* newMap = sMapMgr->CreateWorldMap(newMapId, GetMap()->GetWorldTier());
     GetMap()->RemoveFromMap<Transport>(this, false);
     newMap->LoadGrid(x, y); // xinef: load before adding passengers to new map
     SetMap(newMap);

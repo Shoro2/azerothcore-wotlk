@@ -1542,7 +1542,12 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!sScriptMgr->OnPlayerBeforeTeleport(this, mapid, x, y, z, orientation, options, target))
         return false;
 
-    if (GetMapId() == mapid && !newInstance)
+    // Into the other copy of the same map: the client has to drop everything it shows, as for another map
+    Map const* currentMap = FindMap();
+    bool const otherWorldCopy = currentMap && currentMap->GetId() == mapid && !currentMap->Instanceable()
+        && currentMap->GetWorldTier() != (sMapMgr->HasWorldTier(mapid, GetWorldTier()) ? GetWorldTier() : uint8(WORLD_TIER_NORMAL));
+
+    if (GetMapId() == mapid && !newInstance && !otherWorldCopy)
     {
         //lets reset far teleport flag if it wasn't reset during chained teleports
         SetSemaphoreTeleportFar(0);
@@ -1687,6 +1692,34 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
         }
     }
     return true;
+}
+
+void Player::SetWorldTier(uint8 tier)
+{
+    _worldTier = tier;
+    UpdatePlayerSetting("core.world_tier", 0, tier);
+}
+
+bool Player::SwitchWorldTier(uint8 tier)
+{
+    if (tier == GetWorldTier() || !IsInWorld() || IsBeingTeleported() || !IsAlive() || IsInCombat() || IsInFlight()
+        || InBattleground() || GetTransport() || GetVehicle())
+        return false;
+
+    // The copy is chosen by the map a character stands on, so nobody can lose the way back
+    if (GetMap()->Instanceable() || !sMapMgr->HasWorldTier(GetMapId(), WORLD_TIER_NORMAL + 1))
+        return false;
+
+    if (tier != WORLD_TIER_NORMAL && !sMapMgr->HasWorldTier(GetMapId(), tier))
+        return false;
+
+    uint8 const previous = GetWorldTier();
+    SetWorldTier(tier);
+    if (TeleportTo(GetMapId(), GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation()))
+        return true;
+
+    SetWorldTier(previous);
+    return false;
 }
 
 bool Player::TeleportToEntryPoint()
@@ -13201,6 +13234,10 @@ void Player::SummonIfPossible(bool agree, ObjectGuid summoner_guid)
 
     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ACCEPTED_SUMMONINGS, 1);
 
+    // whoever accepts a summon follows into the summoner's copy of the world
+    if (_summonWorldTier && *_summonWorldTier != GetWorldTier())
+        SetWorldTier(*_summonWorldTier);
+
     TeleportTo(m_summon_mapid, m_summon_x, m_summon_y, m_summon_z, GetOrientation(), 0, ObjectAccessor::FindPlayer(summoner_guid));
 }
 
@@ -17552,7 +17589,7 @@ std::string Player::GetPlayerName()
     return "|Hplayer:" + name + "|h" + color + name + "|h|r";
 }
 
-void Player::SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay /*= 0*/, bool asSpectator /*= false*/)
+void Player::SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay /*= 0*/, bool asSpectator /*= false*/, Optional<uint8> worldTier /*= {}*/)
 {
     m_summon_expire = GameTime::GetGameTime().count() + (delay ? delay : MAX_PLAYER_SUMMON_DELAY);
     m_summon_mapid = mapid;
@@ -17560,6 +17597,7 @@ void Player::SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 dela
     m_summon_y = y;
     m_summon_z = z;
     m_summon_asSpectator = asSpectator;
+    _summonWorldTier = worldTier;
 }
 
 bool Player::IsSummonAsSpectator() const

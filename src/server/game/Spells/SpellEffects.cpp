@@ -4923,7 +4923,7 @@ void Spell::EffectSummonPlayer(SpellEffIndex /*effIndex*/)
     float x, y, z;
     unitCaster->GetPosition(x, y, z);
 
-    player->SetSummonPoint(unitCaster->GetMapId(), x, y, z);
+    player->SetSummonPoint(unitCaster->GetMapId(), x, y, z, 0, false, unitCaster->GetMap()->Instanceable() ? Optional<uint8>() : unitCaster->GetMap()->GetWorldTier());
 
     WorldPacket data(SMSG_SUMMON_REQUEST, 8 + 4 + 4);
     data << unitCaster->GetGUID();                                // summoner guid
@@ -7194,7 +7194,7 @@ void Spell::EffectSummonRaFFriend(SpellEffIndex  /*effIndex*/)
 
     float x, y, z;
     unitCaster->GetPosition(x, y, z);
-    unitTarget->ToPlayer()->SetSummonPoint(unitCaster->GetMapId(), x, y, z);
+    unitTarget->ToPlayer()->SetSummonPoint(unitCaster->GetMapId(), x, y, z, 0, false, unitCaster->GetMap()->Instanceable() ? Optional<uint8>() : unitCaster->GetMap()->GetWorldTier());
     WorldPacket data(SMSG_SUMMON_REQUEST, 8 + 4 + 4);
     data << unitCaster->GetGUID();
     data << uint32(unitCaster->GetZoneId());

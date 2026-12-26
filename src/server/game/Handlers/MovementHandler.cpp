@@ -103,6 +103,10 @@ void WorldSession::HandleMoveWorldportAck()
     GetPlayer()->ResetMap();
     GetPlayer()->SetMap(newMap);
 
+    // the same zone in the other copy of the world counts as a new zone
+    if (oldMap != newMap && oldMap->GetId() == newMap->GetId() && !newMap->Instanceable())
+        GetPlayer()->ResetZoneUpdate();
+
     GetPlayer()->UpdatePositionData();
 
     GetPlayer()->SendInitialPacketsBeforeAddToMap();

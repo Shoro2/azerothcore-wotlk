@@ -1320,14 +1320,19 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
     if (m_zoneUpdateId != newZone || force)
     {
         sOutdoorPvPMgr->HandlePlayerLeaveZone(this, m_zoneUpdateId);
-        sOutdoorPvPMgr->HandlePlayerEnterZone(this, newZone);
         sWorldState->HandlePlayerLeaveZone(this, static_cast<AreaTableIDs>(m_zoneUpdateId));
-        sWorldState->HandlePlayerEnterZone(this, static_cast<AreaTableIDs>(newZone));
+        // battlefields, outdoor PvP and world events belong to the normal world
+        if (!GetMap()->GetWorldTier())
+        {
+            sOutdoorPvPMgr->HandlePlayerEnterZone(this, newZone);
+            sWorldState->HandlePlayerEnterZone(this, static_cast<AreaTableIDs>(newZone));
+        }
     }
     if (m_zoneUpdateId != newZone)
     {
         sBattlefieldMgr->HandlePlayerLeaveZone(this, m_zoneUpdateId);
-        sBattlefieldMgr->HandlePlayerEnterZone(this, newZone);
+        if (!GetMap()->GetWorldTier())
+            sBattlefieldMgr->HandlePlayerEnterZone(this, newZone);
         SendInitWorldStates(newZone,
                             newArea); // only if really enters to new zone, not
                                       // just area change, works strange...

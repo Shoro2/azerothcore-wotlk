@@ -747,7 +747,7 @@ bool FlightPathMovementGenerator::DoUpdate(Player* player, uint32 /*diff*/)
 
             if (i_currentNode == _preloadTargetNode)
             {
-                PreloadEndGrid();
+                PreloadEndGrid(player);
             }
 
             i_currentNode += departureEvent ? 1 : 0;
@@ -817,10 +817,10 @@ void FlightPathMovementGenerator::InitEndGridInfo()
     _endGridY = i_path[nodeCount - 1]->y;
 }
 
-void FlightPathMovementGenerator::PreloadEndGrid()
+void FlightPathMovementGenerator::PreloadEndGrid(Player const* player)
 {
     // used to preload the final grid where the flightmaster is
-    Map* endMap = sMapMgr->FindBaseNonInstanceMap(_endMapId);
+    Map* endMap = sMapMgr->HasWorldTier(_endMapId, player->GetWorldTier()) ? sMapMgr->CreateWorldMap(_endMapId, player->GetWorldTier()) : sMapMgr->FindBaseNonInstanceMap(_endMapId);
 
     // Load the grid
     if (endMap)

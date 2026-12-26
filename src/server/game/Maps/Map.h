@@ -38,6 +38,7 @@
 #include "SharedDefines.h"
 #include "SpawnData.h"
 #include "Timer.h"
+#include "WorldTier.h"
 #include "GridTerrainData.h"
 #include <bitset>
 #include <list>
@@ -269,6 +270,8 @@ public:
 
     [[nodiscard]] uint32 GetInstanceId() const { return i_InstanceId; }
     bool IsScriptedPrivateInstance() const;
+    // Tier of this copy of an open-world map (WorldTier.h); 0 for the normal world and for everything instanced.
+    [[nodiscard]] uint8 GetWorldTier() const { return i_InstanceId > WORLD_TIER_INSTANCE_ID_BASE && !Instanceable() ? uint8(i_InstanceId - WORLD_TIER_INSTANCE_ID_BASE) : uint8(WORLD_TIER_NORMAL); }
     [[nodiscard]] uint8 GetSpawnMode() const { return (i_spawnMode); }
 
     enum EnterState
@@ -548,6 +551,17 @@ public:
 
     uint32 GetCreatedGridsCount();
     uint32 GetLoadedGridsCount();
+
+    struct UpdateTimeStats
+    {
+        uint64 Count = 0;
+        uint64 TotalMicroseconds = 0;
+        uint64 MaxMicroseconds = 0;
+    };
+
+    void AddUpdateTime(uint64 microseconds);
+    [[nodiscard]] UpdateTimeStats const& GetUpdateTimeStats() const { return _updateTimeStats; }
+    void ResetUpdateTimeStats() { _updateTimeStats = UpdateTimeStats(); }
     uint32 GetCreatedCellsInGridCount(uint16 const x, uint16 const y);
     uint32 GetCreatedCellsInMapCount();
 
@@ -695,6 +709,7 @@ private:
 
     std::map<HighGuid, std::unique_ptr<ObjectGuidGeneratorBase>> _guidGenerators;
     MapStoredObjectTypesContainer _objectsStore;
+    UpdateTimeStats _updateTimeStats;
     CreatureBySpawnIdContainer _creatureBySpawnIdStore;
     GameObjectBySpawnIdContainer _gameobjectBySpawnIdStore;
     std::unordered_map<uint32/*gridId*/, std::unordered_set<Corpse*>> _corpsesByGrid;

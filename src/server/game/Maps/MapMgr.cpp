@@ -17,6 +17,7 @@
 
 #include "MapMgr.h"
 #include "Chat.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "GridDefines.h"
 #include "GridTerrainLoader.h"
@@ -31,7 +32,9 @@
 #include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "StringConvert.h"
 #include "TC9Sidecar.h"
+#include "Tokenize.h"
 #include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -66,6 +69,79 @@ void MapMgr::InitializeVisibilityDistanceInfo()
 {
     for (MapMapType::iterator iter = i_maps.begin(); iter != i_maps.end(); ++iter)
         (*iter).second->InitVisibilityDistance();
+
+    DoForAllWorldTierMaps([](Map* map) { map->InitVisibilityDistance(); });
+}
+
+void MapMgr::LoadWorldTierConfig()
+{
+    _worldTierMapIds.clear();
+    if (!sConfigMgr->GetOption<bool>("WorldTier.Enable", false))
+        return;
+
+    // One thread updates all maps in turn, so a copy may read what its base map loads. With more threads both run
+    // at the same time and every copy needs its own terrain, collision and path data.
+    _worldTierSharesTerrain = sConfigMgr->GetOption<bool>("WorldTier.ShareTerrain", true)
+        && sWorld->getIntConfig(CONFIG_NUMTHREADS) <= 1;
+
+    std::string const ids = sConfigMgr->GetOption<std::string>("WorldTier.Maps", "0 1 369 530 571 727");
+    for (std::string_view token : Acore::Tokenize(ids, ' ', false))
+    {
+        Optional<uint32> const mapId = Acore::StringTo<uint32>(token);
+        MapEntry const* entry = mapId ? sMapStore.LookupEntry(*mapId) : nullptr;
+        if (entry && !entry->Instanceable())
+            _worldTierMapIds.push_back(*mapId);
+        else
+            LOG_ERROR("maps", "WorldTier.Maps: '{}' is not an open-world map, ignored", token);
+    }
+}
+
+// Called once at startup: later the map threads read these containers without a lock.
+void MapMgr::CreateWorldTierMaps()
+{
+    for (uint8 tier = WORLD_TIER_NORMAL + 1; tier < MAX_WORLD_TIER; ++tier)
+        for (uint32 mapId : _worldTierMapIds)
+        {
+            if (_worldTierMaps[tier].count(mapId))
+                continue;
+
+            Map* base = CreateBaseMap(mapId);
+            Map* map = new Map(mapId, WORLD_TIER_INSTANCE_ID_BASE + tier, REGULAR_DIFFICULTY, _worldTierSharesTerrain ? base : nullptr);
+            _worldTierMaps[tier][mapId] = map;
+            map->LoadRespawnTimes();
+            map->LoadCorpseData();
+            map->OnCreateMap();
+        }
+
+    if (!_worldTierMapIds.empty())
+        LOG_INFO("server.loading", ">> Created the heroic copy of {} open-world maps ({} terrain)", _worldTierMapIds.size(), _worldTierSharesTerrain ? "shared" : "own");
+}
+
+bool MapMgr::HasWorldTier(uint32 mapId, uint8 tier) const
+{
+    return tier < MAX_WORLD_TIER && _worldTierMaps[tier].count(mapId);
+}
+
+Map* MapMgr::CreateWorldMap(uint32 mapId, uint8 tier)
+{
+    if (tier < MAX_WORLD_TIER)
+        if (auto itr = _worldTierMaps[tier].find(mapId); itr != _worldTierMaps[tier].end())
+            return itr->second;
+
+    return CreateBaseMap(mapId);
+}
+
+std::vector<Map*> MapMgr::GetWorldMaps(uint32 mapId) const
+{
+    std::vector<Map*> result;
+    if (Map* base = FindBaseNonInstanceMap(mapId))
+        result.push_back(base);
+
+    for (MapMapType const& maps : _worldTierMaps)
+        if (auto itr = maps.find(mapId); itr != maps.end())
+            result.push_back(itr->second);
+
+    return result;
 }
 
 Map* MapMgr::CreateBaseMap(uint32 id)
@@ -113,7 +189,7 @@ Map* MapMgr::FindBaseNonInstanceMap(uint32 mapId) const
 
 Map* MapMgr::CreateMap(uint32 id, Player* player)
 {
-    Map* m = CreateBaseMap(id);
+    Map* m = CreateWorldMap(id, player ? player->GetWorldTier() : uint8(WORLD_TIER_NORMAL));
 
     if (m && m->Instanceable())
         m = ((MapInstanced*)m)->CreateInstanceForPlayer(id, player);
@@ -128,7 +204,16 @@ Map* MapMgr::FindMap(uint32 mapid, uint32 instanceId) const
         return nullptr;
 
     if (!map->Instanceable())
-        return instanceId == 0 ? map : nullptr;
+    {
+        if (instanceId == 0)
+            return map;
+
+        for (MapMapType const& maps : _worldTierMaps)
+            if (auto itr = maps.find(mapid); itr != maps.end() && itr->second->GetInstanceId() == instanceId)
+                return itr->second;
+
+        return nullptr;
+    }
 
     return ((MapInstanced*)map)->FindInstanceMap(instanceId);
 }
@@ -290,11 +375,24 @@ void MapMgr::Update(uint32 diff)
             iter->second->Update(uint32(full ? i_timer[mapUpdateStep].GetCurrent() : 0), diff);
     }
 
+    // the copies of the open world take the step of the continents
+    DoForAllWorldTierMaps([this, diff](Map* map)
+    {
+        uint32 const elapsed = mapUpdateStep == 0 ? uint32(i_timer[mapUpdateStep].GetCurrent()) : 0;
+        if (m_updater.activated())
+            m_updater.schedule_update(*map, elapsed, diff);
+        else
+            map->Update(elapsed, diff);
+    });
+
     if (m_updater.activated())
         m_updater.wait();
 
     if (mapUpdateStep < 3)
     {
+        if (mapUpdateStep == 0)
+            DoForAllWorldTierMaps([this](Map* map) { map->DelayedUpdate(uint32(i_timer[mapUpdateStep].GetCurrent())); });
+
         for (iter = i_maps.begin(); iter != i_maps.end(); ++iter)
         {
             bool full = ((mapUpdateStep == 0 && !iter->second->IsBattlegroundOrArena() && !iter->second->IsDungeon()) || (mapUpdateStep == 1 && iter->second->IsBattlegroundOrArena()) || (mapUpdateStep == 2 && iter->second->IsDungeon()));
@@ -341,6 +439,17 @@ bool MapMgr::IsValidMAP(uint32 mapid, bool startUp)
 
 void MapMgr::UnloadAll()
 {
+    // copies first: they may use the terrain of their base map
+    for (MapMapType& maps : _worldTierMaps)
+    {
+        for (auto const& mapPair : maps)
+        {
+            mapPair.second->UnloadAll();
+            delete mapPair.second;
+        }
+        maps.clear();
+    }
+
     for (MapMapType::iterator iter = i_maps.begin(); iter != i_maps.end();)
     {
         iter->second->UnloadAll();

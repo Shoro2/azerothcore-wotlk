@@ -2434,7 +2434,7 @@ void WorldObject::SetZoneScript()
     {
         if (InstanceMap* instanceMap = map->ToInstanceMap())
             m_zoneScript = reinterpret_cast<ZoneScript*>(instanceMap->GetInstanceScript());
-        else if (!map->IsBattlegroundOrArena())
+        else if (!map->IsBattlegroundOrArena() && !map->GetWorldTier())
         {
             uint32 zoneId = GetZoneId();
             if (Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(zoneId))

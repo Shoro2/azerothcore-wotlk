@@ -65,6 +65,7 @@ void AddSC_spellinfo_commandscript();
 void AddSC_tele_commandscript();
 void AddSC_ticket_commandscript();
 void AddSC_titles_commandscript();
+void AddSC_worldtier_commandscript();
 void AddSC_wp_commandscript();
 void AddSC_cache_commandscript();
 void AddSC_item_commandscript();
@@ -124,6 +125,7 @@ void AddCommandsScripts()
     AddSC_tele_commandscript();
     AddSC_ticket_commandscript();
     AddSC_titles_commandscript();
+    AddSC_worldtier_commandscript();
     AddSC_wp_commandscript();
     AddSC_cache_commandscript();
     AddSC_item_commandscript();

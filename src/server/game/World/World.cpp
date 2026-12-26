@@ -968,6 +968,9 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Starting Battlefield System");
     sBattlefieldMgr->InitBattlefield();
 
+    sMapMgr->LoadWorldTierConfig();
+    sMapMgr->CreateWorldTierMaps();
+
     LOG_INFO("server.loading", "Loading Transports...");
     sTransportMgr->SpawnContinentTransports();
 

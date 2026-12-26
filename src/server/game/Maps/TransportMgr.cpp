@@ -442,8 +442,16 @@ void TransportMgr::SpawnContinentTransports()
 
                 if (TransportTemplate const* tInfo = GetTransportTemplate(entry))
                     if (!tInfo->inInstance)
+                    {
                         if (CreateTransport(entry, guid))
                             ++count;
+
+                        // a copy of the open world has ships of its own, when it has every map of the route
+                        for (uint8 tier = WORLD_TIER_NORMAL + 1; tier < MAX_WORLD_TIER; ++tier)
+                            if (std::all_of(tInfo->mapsUsed.begin(), tInfo->mapsUsed.end(), [tier](uint32 mapId) { return sMapMgr->HasWorldTier(mapId, tier); }))
+                                if (CreateTransport(entry, guid + tier * WORLD_TIER_TRANSPORT_GUID_OFFSET, sMapMgr->CreateWorldMap(tInfo->keyFrames.begin()->Node->mapid, tier)))
+                                    ++count;
+                    }
 
             } while (result->NextRow());
         }
@@ -482,7 +490,8 @@ void TransportMgr::PreloadGridsFromQuery(std::string const& query, uint32& count
             {
                 if (!mapEntry->Instanceable())
                 {
-                    if (Map* map = sMapMgr->CreateBaseMap(mapId))
+                    sMapMgr->CreateBaseMap(mapId);
+                    for (Map* map : sMapMgr->GetWorldMaps(mapId))
                     {
                         map->LoadGrid(x, y);
                         ++count;

@@ -274,13 +274,14 @@ void InstanceSaveMgr::LoadInstances()
     // Delete instance with no binds
     CharacterDatabase.DirectExecute("DELETE i.* FROM instance AS i LEFT JOIN character_instance AS ci ON i.id = ci.instance WHERE ci.guid IS NULL");
 
-    // Delete creature_respawn, gameobject_respawn and creature_instance for non-existent instance
-    CharacterDatabase.DirectExecute("DELETE FROM creature_respawn WHERE instanceId > 0 AND instanceId NOT IN (SELECT id FROM instance)");
-    CharacterDatabase.DirectExecute("DELETE FROM gameobject_respawn WHERE instanceId > 0 AND instanceId NOT IN (SELECT id FROM instance)");
+    // Delete creature_respawn, gameobject_respawn and creature_instance for non-existent instance (ids from
+    // WORLD_TIER_INSTANCE_ID_BASE on are the copies of the open world, which have no row in `instance`)
+    CharacterDatabase.DirectExecute("DELETE FROM creature_respawn WHERE instanceId > 0 AND instanceId < {} AND instanceId NOT IN (SELECT id FROM instance)", WORLD_TIER_INSTANCE_ID_BASE);
+    CharacterDatabase.DirectExecute("DELETE FROM gameobject_respawn WHERE instanceId > 0 AND instanceId < {} AND instanceId NOT IN (SELECT id FROM instance)", WORLD_TIER_INSTANCE_ID_BASE);
     CharacterDatabase.DirectExecute("DELETE tmp.* FROM character_instance AS tmp LEFT JOIN instance ON tmp.instance = instance.id WHERE tmp.instance > 0 AND instance.id IS NULL");
 
     // Clean invalid references to instance
-    CharacterDatabase.DirectExecute("UPDATE corpse SET instanceId = 0 WHERE instanceId > 0 AND instanceId NOT IN (SELECT id FROM instance)");
+    CharacterDatabase.DirectExecute("UPDATE corpse SET instanceId = 0 WHERE instanceId > 0 AND instanceId < {} AND instanceId NOT IN (SELECT id FROM instance)", WORLD_TIER_INSTANCE_ID_BASE);
     CharacterDatabase.DirectExecute("UPDATE characters AS tmp LEFT JOIN instance ON tmp.instance_id = instance.id SET tmp.instance_id = 0 WHERE tmp.instance_id > 0 AND instance.id IS NULL");
 
     // Initialize instance id storage (Needs to be done after the trash has been clean out)

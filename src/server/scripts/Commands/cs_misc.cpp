@@ -847,6 +847,10 @@ public:
 
             handler->PSendSysMessage(LANG_APPEARING_AT, nameLink);
 
+            // into the copy of the world the target stands in
+            if (!map->Instanceable() && map->GetWorldTier() != _player->GetWorldTier())
+                _player->SetWorldTier(map->GetWorldTier());
+
             // stop flight if need
             if (_player->IsInFlight())
             {
@@ -1008,6 +1012,10 @@ public:
             {
                 ChatHandler(targetPlayer->GetSession()).PSendSysMessage(LANG_SUMMONED_BY, handler->playerLink(_player->GetName()));
             }
+
+            // into the copy of the world the GM stands in
+            if (!map->Instanceable() && map->GetWorldTier() != targetPlayer->GetWorldTier())
+                targetPlayer->SetWorldTier(map->GetWorldTier());
 
             // stop flight if need
             if (targetPlayer->IsInFlight())

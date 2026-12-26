@@ -25,6 +25,7 @@
 #include "MapUpdater.h"
 #include "Object.h"
 #include "Timer.h"
+#include "WorldTier.h"
 
 class Transport;
 class StaticTransport;
@@ -40,6 +41,15 @@ public:
     Map* FindBaseNonInstanceMap(uint32 mapId) const;
     Map* CreateMap(uint32 mapId, Player* player);
     Map* FindMap(uint32 mapId, uint32 instanceId) const;
+
+    // The copies of the open world (WorldTier.h)
+    void LoadWorldTierConfig();
+    void CreateWorldTierMaps();
+    [[nodiscard]] bool HasWorldTier(uint32 mapId, uint8 tier) const;
+    // The copy of the map in that tier, the base map when it has none.
+    Map* CreateWorldMap(uint32 mapId, uint8 tier);
+    // The base map (when loaded) and every copy of it; empty for instanced maps.
+    [[nodiscard]] std::vector<Map*> GetWorldMaps(uint32 mapId) const;
 
     Map* FindBaseMap(uint32 mapId) const // pussywizard: need this public for movemaps (mmaps)
     {
@@ -170,6 +180,17 @@ private:
 
     std::mutex Lock;
     MapMapType i_maps;
+    MapMapType _worldTierMaps[MAX_WORLD_TIER]; // by map id; the normal tier stays empty, it is i_maps
+    std::vector<uint32> _worldTierMapIds;
+    bool _worldTierSharesTerrain = true;
+
+    template<typename Worker>
+    void DoForAllWorldTierMaps(Worker&& worker)
+    {
+        for (MapMapType const& maps : _worldTierMaps)
+            for (auto const& mapPair : maps)
+                worker(mapPair.second);
+    }
     IntervalTimer i_timer[4]; // continents, bgs/arenas, instances, total from the beginning
     uint8 mapUpdateStep;
 
@@ -195,6 +216,8 @@ void MapMgr::DoForAllMaps(Worker&& worker)
         else
             worker(map);
     }
+
+    DoForAllWorldTierMaps(worker);
 }
 
 template<typename Worker>
@@ -213,7 +236,12 @@ inline void MapMgr::DoForAllMapsWithMapId(uint32 mapId, Worker&& worker)
                 worker(p.second);
         }
         else
+        {
             worker(map);
+            for (MapMapType const& maps : _worldTierMaps)
+                if (auto copy = maps.find(mapId); copy != maps.end())
+                    worker(copy->second);
+        }
     }
 }
 

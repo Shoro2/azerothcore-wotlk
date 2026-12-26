@@ -1116,7 +1116,15 @@ public:
     }
     bool TeleportToEntryPoint();
 
-    void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false);
+    // The copy of the open world this character plays in (WorldTier.h). Dungeons, death and logging out keep it.
+    [[nodiscard]] uint8 GetWorldTier() const { return _worldTier; }
+    void ResetZoneUpdate() { m_zoneUpdateId = uint32(-1); }
+    // Only the tier: the next teleport takes the character there.
+    void SetWorldTier(uint8 tier);
+    // Changes the tier and, on an open-world map, moves the character to the same spot in the other copy.
+    bool SwitchWorldTier(uint8 tier);
+
+    void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false, Optional<uint8> worldTier = {});
     [[nodiscard]] bool IsSummonAsSpectator() const;
     void SetSummonAsSpectator(bool on) { m_summon_asSpectator = on; }
     void SummonIfPossible(bool agree, ObjectGuid summoner_guid);
@@ -3093,6 +3101,7 @@ protected:
     float  m_summon_y;
     float  m_summon_z;
     bool   m_summon_asSpectator;
+    Optional<uint8> _summonWorldTier;
 
     DeclinedName* m_declinedname;
     Runes* m_runes;
@@ -3144,6 +3153,8 @@ private:
     uint8 m_MirrorTimerFlags;
     uint8 m_MirrorTimerFlagsLast;
     bool m_isInWater;
+
+    uint8 _worldTier = 0;
 
     // Current teleport data
     WorldLocation teleportStore_dest;

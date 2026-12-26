@@ -10,7 +10,7 @@ void GridTerrainLoader::LoadTerrain()
 {
     LoadMap();
 
-    if (_map->GetInstanceId() == 0)
+    if (_map->GetParent() == _map)
     {
         LoadVMap();
         LoadMMap();
@@ -20,7 +20,7 @@ void GridTerrainLoader::LoadTerrain()
 void GridTerrainLoader::LoadMap()
 {
     // Instances will point to the parent maps terrain data, no need to load anything.
-    if (_map->GetInstanceId() != 0)
+    if (_map->GetParent() != _map)
     {
         Map* parentMap = const_cast<Map*>(_map->GetParent());
         _grid.SetTerrainData(parentMap->GetGridTerrainDataSharedPtr(GridCoord(_grid.GetX(), _grid.GetY())));

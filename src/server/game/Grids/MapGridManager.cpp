@@ -11,7 +11,7 @@ void MapGridManager::CreateGrid(uint16 const x, uint16 const y)
     // If we are an instance, ensure parent map has already created the grid before proceeding.
     // Note: grid loading is locked and is safe across multiple map threads in the
     // event of multiple child maps attempting to create the same parent map grid
-    if (_map->GetInstanceId() != 0)
+    if (_map->GetParent() != _map)
     {
         Map* parentMap = const_cast<Map*>(_map->GetParent());
         parentMap->EnsureGridCreated(GridCoord(x, y));

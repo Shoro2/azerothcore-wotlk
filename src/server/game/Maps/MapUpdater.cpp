@@ -22,6 +22,7 @@
 #include "Map.h"
 #include "MapMgr.h"
 #include "Metric.h"
+#include <chrono>
 
 class UpdateRequest
 {
@@ -43,7 +44,9 @@ public:
     void call() override
     {
         METRIC_TIMER("map_update_time_diff", METRIC_TAG("map_id", std::to_string(m_map.GetId())));
+        auto const start = std::chrono::steady_clock::now();
         m_map.Update(m_diff, s_diff);
+        m_map.AddUpdateTime(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
         m_updater.update_finished();
     }
 

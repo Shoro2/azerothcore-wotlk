@@ -88,8 +88,9 @@ Map::Map(uint32 id, uint32 InstanceId, uint8 SpawnMode, Map* _parent) :
 // Hook called after map is created AND after added to map list
 void Map::OnCreateMap()
 {
-    // Instances load all grids by default (both base map and child maps)
-    if (GetInstanceId())
+    // Instances load all grids by default (both base map and child maps),
+    // a copy of the open world loads them like the open world does
+    if (GetInstanceId() && !GetWorldTier())
         LoadAllGrids();
 
     sScriptMgr->OnCreateMap(this);
@@ -3613,6 +3614,13 @@ std::string Map::GetDebugInfo() const
 uint32 Map::GetCreatedGridsCount()
 {
     return _mapGridManager.GetCreatedGridsCount();
+}
+
+void Map::AddUpdateTime(uint64 microseconds)
+{
+    ++_updateTimeStats.Count;
+    _updateTimeStats.TotalMicroseconds += microseconds;
+    _updateTimeStats.MaxMicroseconds = std::max(_updateTimeStats.MaxMicroseconds, microseconds);
 }
 
 uint32 Map::GetLoadedGridsCount()

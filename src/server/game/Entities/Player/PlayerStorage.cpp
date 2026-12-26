@@ -5264,6 +5264,11 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadInstanceTimeRestrictions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INSTANCE_LOCK_TIMES));
     _LoadEntryPointData(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ENTRY_POINT));
 
+    // the copy of the open world the character plays in has to be known before its map is chosen
+    _LoadCharacterSettings(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_CHARACTER_SETTINGS));
+    if (PlayerSettingVector const* worldTier = FindPlayerSettings("core.world_tier"); worldTier && !worldTier->empty() && worldTier->front().value < MAX_WORLD_TIER)
+        _worldTier = uint8(worldTier->front().value);
+
     GetSession()->SetPlayer(this);
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
 
@@ -5349,7 +5354,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         }
 
         // pussywizard: must be on map, for one world tick transport is not in map and has old GetMapId(), player would be added to old map and to the transport, multithreading crashfix
-        if (transGO && transGO->IsInWorld() && transGO->FindMap())
+        if (transGO && transGO->IsInWorld() && transGO->FindMap()
+            && (transGO->GetMap()->Instanceable() || transGO->GetMap() == sMapMgr->CreateWorldMap(transGO->GetMapId(), GetWorldTier())))
             m_transport = transGO;
 
         if (m_transport)
@@ -5752,8 +5758,6 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadEquipmentSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_EQUIPMENT_SETS));
 
     _LoadBrewOfTheMonth(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_BREW_OF_THE_MONTH));
-
-    _LoadCharacterSettings(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_CHARACTER_SETTINGS));
 
     // Players are immune to taunt
     ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_TAUNT, true);

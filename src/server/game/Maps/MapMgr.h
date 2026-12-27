@@ -182,6 +182,8 @@ private:
     MapMapType i_maps;
     MapMapType _worldTierMaps[MAX_WORLD_TIER]; // by map id; the normal tier stays empty, it is i_maps
     std::vector<uint32> _worldTierMapIds;
+    std::unordered_map<Map const*, uint32> _worldTierElapsed; // time the copies still have to be updated with
+    uint32 _worldTierIdleInterval = 0;
     bool _worldTierSharesTerrain = true;
 
     template<typename Worker>

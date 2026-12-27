@@ -1438,6 +1438,14 @@ WorldTier.Maps = "0 1 369 530 571 727"
 WorldTier.ShareTerrain = 1
 
 #
+#    WorldTier.IdleInterval
+#        Description: Time (in milliseconds) between two updates of a copy that has no players.
+#        Default:     1000 - (1 second)
+#                     0    - (Update it like every other map)
+
+WorldTier.IdleInterval = 1000
+
+#
 #     DontCacheRandomMovementPaths
 #        Description: Random movement paths (calculated using MoveMaps) can be cached to save cpu time,
 #                     but this may use up considerable amount of memory and can be prevented by setting this option to 1.

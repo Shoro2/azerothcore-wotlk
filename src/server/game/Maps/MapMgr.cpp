@@ -81,6 +81,7 @@ void MapMgr::LoadWorldTierConfig()
 
     // One thread updates all maps in turn, so a copy may read what its base map loads. With more threads both run
     // at the same time and every copy needs its own terrain, collision and path data.
+    _worldTierIdleInterval = sConfigMgr->GetOption<uint32>("WorldTier.IdleInterval", 1000);
     _worldTierSharesTerrain = sConfigMgr->GetOption<bool>("WorldTier.ShareTerrain", true)
         && sWorld->getIntConfig(CONFIG_NUMTHREADS) <= 1;
 
@@ -375,14 +376,23 @@ void MapMgr::Update(uint32 diff)
             iter->second->Update(uint32(full ? i_timer[mapUpdateStep].GetCurrent() : 0), diff);
     }
 
-    // the copies of the open world take the step of the continents
+    // The copies of the open world take the step of the continents. One without players is only kept going, its ships
+    // above all: it is updated once per idle interval.
     DoForAllWorldTierMaps([this, diff](Map* map)
     {
-        uint32 const elapsed = mapUpdateStep == 0 ? uint32(i_timer[mapUpdateStep].GetCurrent()) : 0;
+        uint32& elapsed = _worldTierElapsed[map];
+        if (mapUpdateStep == 0)
+            elapsed += uint32(i_timer[mapUpdateStep].GetCurrent());
+
+        if (!map->HavePlayers() && elapsed < _worldTierIdleInterval)
+            return;
+
         if (m_updater.activated())
             m_updater.schedule_update(*map, elapsed, diff);
         else
             map->Update(elapsed, diff);
+
+        elapsed = 0;
     });
 
     if (m_updater.activated())
@@ -449,6 +459,7 @@ void MapMgr::UnloadAll()
         }
         maps.clear();
     }
+    _worldTierElapsed.clear();
 
     for (MapMapType::iterator iter = i_maps.begin(); iter != i_maps.end();)
     {

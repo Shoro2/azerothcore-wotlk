@@ -106,7 +106,8 @@ public:
     void RaiseLoot(Loot& loot, Player const* owner, WorldObject const* source) const;
     [[nodiscard]] uint32 RaiseMoney(Creature const* creature, uint32 gold) const;
     [[nodiscard]] uint32 GetQuestRewardItem(Player const* player, Quest const* quest, uint32 itemId) const;
-    [[nodiscard]] uint32 GetQuestMoney() const { return _questMoney; }
+    // Money a quest pays at the maximum level instead of experience; a raised quest pays at least WorldTier.QuestMoney
+    [[nodiscard]] uint32 GetQuestMoneyMaxLevel(Player const* player, Quest const* quest) const;
 
     // A quest of a raised zone: every tier has its own progress of it
     [[nodiscard]] bool IsTierQuest(uint32 questId) const { return _quests.contains(questId); }

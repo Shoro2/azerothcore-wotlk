@@ -805,9 +805,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     int32 moneyRew = 0;
     if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
-        moneyRew = quest->GetRewMoneyMaxLevel();
-        if (GetWorldTier() && sWorldTierMgr->IsTierQuest(quest_id))
-            moneyRew = std::max(moneyRew, int32(sWorldTierMgr->GetQuestMoney()));
+        moneyRew = sWorldTierMgr->GetQuestMoneyMaxLevel(this, quest);
     }
     else
     {
@@ -2487,7 +2485,7 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP)
     if (!IsMaxLevel())
         questGiverQuestComplete.Experience = XP;
     else
-        rewardMoney += quest->GetRewMoneyMaxLevel();
+        rewardMoney += sWorldTierMgr->GetQuestMoneyMaxLevel(this, quest);
 
     questGiverQuestComplete.RewardMoney = rewardMoney;
     questGiverQuestComplete.RewardHonor = 10 * quest->CalculateHonorGain(GetQuestLevel(quest));

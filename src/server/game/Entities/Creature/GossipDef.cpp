@@ -467,7 +467,7 @@ void PlayerMenu::SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGU
         Player* player = _session->GetPlayer();
         if (player && (player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(player)))
         {
-            moneyRew = quest->GetRewMoneyMaxLevel();
+            moneyRew = sWorldTierMgr->GetQuestMoneyMaxLevel(player, quest);
         }
         moneyRew += quest->GetRewOrReqMoney(player ? player->GetLevel() : 0); // reward money (below max lvl)
         data << moneyRew;
@@ -568,7 +568,7 @@ void PlayerMenu::SendQuestQueryResponse(Quest const* quest) const
         Player* player = _session->GetPlayer();
         if (player && (player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(player)))
         {
-            moneyRew = quest->GetRewMoneyMaxLevel();
+            moneyRew = sWorldTierMgr->GetQuestMoneyMaxLevel(player, quest);
         }
         moneyRew += quest->GetRewOrReqMoney(player ? player->GetLevel() : 0); // reward money (below max lvl)
         data << moneyRew;
@@ -722,7 +722,7 @@ void PlayerMenu::SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUI
     Player* player = _session->GetPlayer();
     if (player && (player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(player)))
     {
-        moneyRew = quest->GetRewMoneyMaxLevel();
+        moneyRew = sWorldTierMgr->GetQuestMoneyMaxLevel(player, quest);
     }
     moneyRew += quest->GetRewOrReqMoney(player ? player->GetLevel() : 0); // reward money (below max lvl)
     data << moneyRew;

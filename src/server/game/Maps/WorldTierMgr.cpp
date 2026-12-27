@@ -394,6 +394,15 @@ uint32 WorldTierMgr::RaiseMoney(Creature const* creature, uint32 gold) const
     return std::max(gold, urand(_creatureMoney / 2, _creatureMoney * 3 / 2) * (rank ? 5 : 1));
 }
 
+uint32 WorldTierMgr::GetQuestMoneyMaxLevel(Player const* player, Quest const* quest) const
+{
+    uint32 const money = quest->GetRewMoneyMaxLevel();
+    if (!player || !player->GetWorldTier() || !IsTierQuest(quest->GetQuestId()))
+        return money;
+
+    return std::max(money, _questMoney);
+}
+
 uint32 WorldTierMgr::GetQuestRewardItem(Player const* player, Quest const* quest, uint32 itemId) const
 {
     if (!itemId || !player || !player->GetWorldTier() || !IsTierQuest(quest->GetQuestId()))

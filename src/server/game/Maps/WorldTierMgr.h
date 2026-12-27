@@ -128,11 +128,14 @@ private:
     [[nodiscard]] static bool GetPlace(Map const* map, PlaceKey& place);
     [[nodiscard]] static bool IsRaisable(Creature const* creature);
     [[nodiscard]] WorldTierZone const* GetZone(PlaceKey const& place, uint32 zoneId) const;
+    // How far into its zone a creature stands, 0 to 1
+    [[nodiscard]] float GetProgress(PlaceKey const& place, WorldTierZone const& zone, Creature const* creature, uint8 originalLevel) const;
     [[nodiscard]] WorldTierStrength GetStrength(PlaceKey const& place, Creature const* creature) const;
     [[nodiscard]] WorldTierItem const* GetItem(PlaceKey const& place, uint32 itemId) const;
     void LoadQuests();
 
     std::map<std::tuple<uint32, uint8, uint32>, WorldTierZone> _zones;
+    std::map<std::tuple<uint32, uint8, uint32>, float> _areas;
     std::map<std::tuple<uint32, uint8, uint32>, WorldTierStrength> _ranks;
     std::map<std::tuple<uint32, uint8, uint32>, WorldTierStrength> _creatures;
     std::map<std::tuple<uint32, uint8, uint32>, WorldTierItem> _items;

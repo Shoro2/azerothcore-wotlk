@@ -1044,7 +1044,7 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                 break;
             case ACHIEVEMENT_CRITERIA_TYPE_COMPLETE_QUEST_COUNT:
                 {
-                    SetCriteriaProgress(achievementCriteria, GetPlayer()->GetRewardedQuestCount());
+                    SetCriteriaProgress(achievementCriteria, GetPlayer()->GetRewardedQuestCount(), GetPlayer()->GetWorldTier() ? PROGRESS_HIGHEST : PROGRESS_SET);
                     break;
                 }
             case ACHIEVEMENT_CRITERIA_TYPE_COMPLETE_DAILY_QUEST_DAILY:
@@ -1092,7 +1092,8 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                         if (quest && quest->GetZoneOrSort() >= 0 && uint32(quest->GetZoneOrSort()) == achievementCriteria->complete_quests_in_zone.zoneID && !(quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_NO_LOREMASTER_COUNT)))
                             ++counter;
                     }
-                    SetCriteriaProgress(achievementCriteria, counter);
+                    // the quests of a world tier are counted on their own and must not take away what the normal world gave
+                    SetCriteriaProgress(achievementCriteria, counter, GetPlayer()->GetWorldTier() ? PROGRESS_HIGHEST : PROGRESS_SET);
                     break;
                 }
             case ACHIEVEMENT_CRITERIA_TYPE_COMPLETE_BATTLEGROUND:

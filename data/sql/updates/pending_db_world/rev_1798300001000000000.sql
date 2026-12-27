@@ -17,6 +17,16 @@ CREATE TABLE `world_tier_zone` (
     PRIMARY KEY (`MapId`, `Difficulty`, `ZoneId`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+DROP TABLE IF EXISTS `world_tier_area`;
+CREATE TABLE `world_tier_area` (
+    `MapId` INT UNSIGNED NOT NULL,
+    `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    `AreaId` INT UNSIGNED NOT NULL,
+    `Progress` FLOAT NOT NULL DEFAULT 0 COMMENT '0 = as easy as the start of the zone, 1 = as hard as its end; without a row the original level decides',
+    `Comment` VARCHAR(255) DEFAULT NULL,
+    PRIMARY KEY (`MapId`, `Difficulty`, `AreaId`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `world_tier_rank`;
 CREATE TABLE `world_tier_rank` (
     `MapId` INT UNSIGNED NOT NULL COMMENT '65535 = every map',

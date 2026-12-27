@@ -17,6 +17,7 @@
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Config.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Group.h"
@@ -24,6 +25,7 @@
 #include "Player.h"
 #include "RBAC.h"
 #include "WorldTierMgr.h"
+#include <fstream>
 
 using namespace Acore::ChatCommands;
 
@@ -42,6 +44,7 @@ public:
             { "set",   HandleSetCommand,   rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "stats", HandleStatsCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "reset", HandleResetCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "scan",  HandleScanCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "load",  HandleLoadCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "reload", HandleReloadCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "creature", HandleCreatureCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::No },
@@ -167,6 +170,35 @@ private:
             creature->GetFloatValue(UNIT_FIELD_MINDAMAGE), creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE), creature->GetArmor(),
             data ? data->SpellFactor : 1.0f, data ? data->ScaledSpellFactor : 1.0f, data ? data->HealFactor : 1.0f);
         return true;
+    }
+
+    // Writes every spawned creature of a copy to a file, to check a whole world without walking it
+    static bool HandleScanCommand(ChatHandler* handler, uint32 mapId, uint8 tier)
+    {
+        if (!sMapStore.LookupEntry(mapId) || (tier && !sMapMgr->HasWorldTier(mapId, tier)))
+            return false;
+
+        Map* map = sMapMgr->CreateWorldMap(mapId, tier);
+        if (map->Instanceable())
+            return false;
+
+        std::string const path = Acore::StringFormat("{}/worldtier_scan_{}_{}.tsv", sConfigMgr->GetOption<std::string>("LogsDir", "."), mapId, tier);
+        std::ofstream file(path);
+        file << "spawn\tentry\tzone\tarea\toriginal\tlevel\trank\thealth\tminblow\tmaxblow\tarmor\tspell\talive\tnpcflag\tfaction\tscript\tname\n";
+        uint32 count = 0;
+        for (auto const& [guid, creature] : map->GetCreatureBySpawnIdStore())
+        {
+            WorldTierCreatureData const* data = WorldTierMgr::GetCreatureData(creature);
+            CreatureTemplate const* info = creature->GetCreatureTemplate();
+            file << guid << '\t' << creature->GetEntry() << '\t' << creature->GetZoneId() << '\t' << creature->GetAreaId() << '\t'
+                << uint32(data ? data->OriginalLevel : 0) << '\t' << uint32(creature->GetLevel()) << '\t' << info->rank << '\t' << creature->GetMaxHealth() << '\t'
+                << creature->GetFloatValue(UNIT_FIELD_MINDAMAGE) << '\t' << creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE) << '\t' << creature->GetArmor() << '\t'
+                << (data ? data->SpellFactor : 1.0f) << '\t' << creature->IsAlive() << '\t' << uint32(creature->GetNpcFlags()) << '\t' << creature->GetFaction() << '\t'
+                << creature->GetScriptName() << '\t' << creature->GetName() << '\n';
+            ++count;
+        }
+        handler->PSendSysMessage("{} creatures written to {}", count, path);
+        return file.good();
     }
 
     // Loads a whole map, to measure what it costs

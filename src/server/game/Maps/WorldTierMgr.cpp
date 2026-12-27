@@ -73,6 +73,7 @@ WorldTierMgr* WorldTierMgr::instance()
 void WorldTierMgr::LoadFromDB()
 {
     _zones.clear();
+    _areas.clear();
     _ranks.clear();
     _creatures.clear();
     _items.clear();
@@ -99,6 +100,15 @@ void WorldTierMgr::LoadFromDB()
             }
             zone.Quests = fields[11].Get<bool>();
             _zones[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = zone;
+        } while (result->NextRow());
+    }
+
+    if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `AreaId`, `Progress` FROM `world_tier_area`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            _areas[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = std::clamp(fields[3].Get<float>(), 0.0f, 1.0f);
         } while (result->NextRow());
     }
 
@@ -157,10 +167,17 @@ void WorldTierMgr::LoadQuests()
         if (zone.Quests && std::get<2>(key))
             zones.insert(int32(std::get<2>(key)));
 
+    // a quest may be filed under a part of its zone, a starting valley for example
+    auto getZone = [](int32 sort) -> int32
+    {
+        AreaTableEntry const* area = sort > 0 ? sAreaTableStore.LookupEntry(sort) : nullptr;
+        return area && area->zone ? int32(area->zone) : sort;
+    };
+
     if (!zones.empty())
         for (auto const& [questId, quest] : sObjectMgr->GetQuestTemplates())
             // class and profession quests stay what they are, and so does what comes back by itself
-            if (zones.contains(quest->GetZoneOrSort()) && !quest->GetRequiredClasses() && !quest->GetRequiredSkill() && !quest->IsRepeatable()
+            if (zones.contains(getZone(quest->GetZoneOrSort())) && !quest->GetRequiredClasses() && !quest->GetRequiredSkill() && !quest->IsRepeatable()
                 && !quest->IsDailyOrWeekly() && !quest->IsMonthly() && !quest->IsSeasonal())
                 _quests.insert(questId);
 
@@ -207,6 +224,15 @@ bool WorldTierMgr::IsRaisable(Creature const* creature)
             return false;
 
     return true;
+}
+
+float WorldTierMgr::GetProgress(PlaceKey const& place, WorldTierZone const& zone, Creature const* creature, uint8 originalLevel) const
+{
+    if (auto itr = _areas.find({ place.first, place.second, creature->GetAreaId() }); itr != _areas.end())
+        return itr->second;
+
+    float const span = float(zone.LevelMax - zone.LevelMin);
+    return span > 0.0f ? std::clamp((float(originalLevel) - float(zone.LevelMin)) / span, 0.0f, 1.0f) : 0.0f;
 }
 
 WorldTierStrength WorldTierMgr::GetStrength(PlaceKey const& place, Creature const* creature) const
@@ -259,8 +285,7 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
         return;
 
     WorldTierStrength const strength = GetStrength(place, creature);
-    float const span = float(zone->LevelMax - zone->LevelMin);
-    float const progress = span > 0.0f ? std::clamp((float(data->OriginalLevel) - float(zone->LevelMin)) / span, 0.0f, 1.0f) : 0.0f;
+    float const progress = GetProgress(place, *zone, creature, data->OriginalLevel);
     float const damage = Blend(zone->Damage, progress) * strength.Damage;
     float const spell = Blend(zone->Spell, progress) * strength.Spell;
 
@@ -360,7 +385,7 @@ void WorldTierMgr::RaiseLoot(Loot& loot, Player const* owner, WorldObject const*
     auto raise = [&](LootItem& item)
     {
         ItemTemplate const* original = sObjectMgr->GetItemTemplate(item.itemid);
-        if (!original)
+        if (!original || owner->HasQuestForItem(item.itemid))    // somebody may ask for exactly this
             return;
 
         if (WorldTierItem const* own = GetItem(place, item.itemid))

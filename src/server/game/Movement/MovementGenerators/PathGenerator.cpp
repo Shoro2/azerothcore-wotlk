@@ -616,6 +616,52 @@ void PathGenerator::BuildPolyPath(G3D::Vector3 const& startPos, G3D::Vector3 con
     BuildPointPath(startPoint, endPoint);
 }
 
+namespace
+{
+    // The corners of the corridor's shortest way, long stretches cut into steps.
+    // FindSmoothPath always walks a full step and so runs past a corner that is
+    // nearer than that; now and then it bounces around one until it runs out of
+    // points, also when the goal is two yards away. This way always ends.
+    dtStatus FindCornerPath(dtNavMeshQuery const* navMeshQuery, float const* startPos, float const* endPos,
+        dtPolyRef const* polyPath, uint32 polyPathSize,
+        float* cornerPath, int* cornerPathSize, uint32 maxCornerPathSize)
+    {
+        *cornerPathSize = 0;
+
+        float corners[MAX_POINT_PATH_LENGTH * VERTEX_SIZE];
+        int cornerCount = 0;
+        dtStatus const dtResult = navMeshQuery->findStraightPath(startPos, endPos, polyPath, polyPathSize,
+            corners, nullptr, nullptr, &cornerCount, MAX_POINT_PATH_LENGTH);
+        if (dtStatusFailed(dtResult) || dtStatusDetail(dtResult, DT_BUFFER_TOO_SMALL) || cornerCount < 2)
+            return DT_FAILURE;
+
+        uint32 pointCount = 0;
+        dtVcopy(cornerPath, corners);
+        ++pointCount;
+
+        for (int corner = 1; corner < cornerCount; ++corner)
+        {
+            float const* from = &corners[(corner - 1) * VERTEX_SIZE];
+            float const* to = &corners[corner * VERTEX_SIZE];
+
+            // A long stretch gets points in between, so that it can follow the ground
+            uint32 const steps = std::max<uint32>(1, uint32(std::ceil(dtVdist(from, to) / SMOOTH_PATH_STEP_SIZE)));
+            for (uint32 step = 1; step <= steps; ++step)
+            {
+                // The way really is too long
+                if (pointCount >= maxCornerPathSize)
+                    return DT_FAILURE;
+
+                dtVlerp(&cornerPath[pointCount * VERTEX_SIZE], from, to, float(step) / float(steps));
+                ++pointCount;
+            }
+        }
+
+        *cornerPathSize = pointCount;
+        return DT_SUCCESS;
+    }
+}
+
 void PathGenerator::BuildPointPath(float const* startPoint, float const* endPoint)
 {
     float pathPoints[MAX_POINT_PATH_LENGTH * VERTEX_SIZE];
@@ -654,8 +700,28 @@ void PathGenerator::BuildPointPath(float const* startPoint, float const* endPoin
             _pointPathLimit);    // maximum number of points
     }
 
-    // Special case with start and end positions very close to each other
-    if (_polyLength == 1 && pointCount == 1 && !(dtResult & DT_SLOPE_TOO_STEEP))
+    // The smooth path ran out of points on a corridor that does lead to the end:
+    // it bounced around a corner, unless the way really is that long.
+    if (!_useStraightPath && !_slopeCheck && (_type & PATHFIND_NORMAL) && pointCount >= _pointPathLimit)
+    {
+        float cornerPoints[MAX_POINT_PATH_LENGTH * VERTEX_SIZE];
+        uint32 cornerPointCount = 0;
+        if (dtStatusSucceed(FindCornerPath(_navMeshQuery, startPoint, endPoint, _pathPolyRefs, _polyLength,
+            cornerPoints, (int*)&cornerPointCount, _pointPathLimit - 1)))
+        {
+            dtResult = DT_SUCCESS;
+            pointCount = cornerPointCount;
+            memcpy(pathPoints, cornerPoints, sizeof(float) * VERTEX_SIZE * pointCount);
+        }
+    }
+
+    // Special case with start and end positions very close to each other.
+    // FindSmoothPath has no step to make once both lie within its slop, also when
+    // the border of two polygons runs between them. That is an arrival, not a
+    // missing path. A corridor that does not lead to the end stays a failure.
+    bool const isShortStep = _polyLength == 1 ||
+        ((_type & PATHFIND_NORMAL) && InRangeYZX(startPoint, endPoint, SMOOTH_PATH_SLOP, 1.0f));
+    if (isShortStep && pointCount == 1 && !(dtResult & DT_SLOPE_TOO_STEEP))
     {
         // First point is start position, append end position
         dtVcopy(&pathPoints[1 * VERTEX_SIZE], endPoint);

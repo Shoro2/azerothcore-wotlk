@@ -440,6 +440,11 @@ void ChaseMovementGenerator<Creature>::DoInitialize(Creature* owner)
     _fallbackPositioning = false;
     i_recheckDistance.Reset(0);
     i_leashExtensionTimer.Reset(owner->GetAttackTime(BASE_ATTACK));
+
+    // The leg a patrol or a wander began ends here: with its target already
+    // in reach the chase starts no path of its own, and the creature would
+    // walk away from the fight.
+    owner->StopMoving();
     owner->AddUnitState(UNIT_STATE_CHASE);
 }
 

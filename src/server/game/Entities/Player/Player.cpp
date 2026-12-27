@@ -1730,7 +1730,9 @@ bool Player::SwitchWorldTier(uint8 tier)
 bool Player::RequestWorldTier(uint8 tier)
 {
     char const* problem = nullptr;
-    if (tier == GetWorldTier())
+    if (tier && !sMapMgr->IsWorldTierEnabled())
+        problem = "The heroic world is closed at the moment.";
+    else if (tier == GetWorldTier())
         problem = tier ? "You are in the heroic world already." : "You are in the normal world already.";
     else if (tier && GetLevel() < sConfigMgr->GetOption<uint32>("WorldTier.MinLevel", 80))
         problem = "The heroic world is for characters of level 80.";
@@ -5355,8 +5357,8 @@ void Player::RepopAtGraveyard()
         ClosestGrave = bg->GetClosestGraveyard(this);
     else
     {
-        if (sBattlefieldMgr->GetBattlefieldToZoneId(GetZoneId()))
-            ClosestGrave = sBattlefieldMgr->GetBattlefieldToZoneId(GetZoneId())->GetClosestGraveyard(this);
+        if (Battlefield* battlefield = sBattlefieldMgr->GetBattlefieldOf(this))
+            ClosestGrave = battlefield->GetClosestGraveyard(this);
         else
             ClosestGrave = sGraveyard->GetClosestGraveyard(this, GetTeamId());
     }
@@ -13021,7 +13023,7 @@ Battleground* Player::GetBattleground(bool create) const
 
 bool Player::InBattlefield() const
 {
-    Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(GetZoneId());
+    Battlefield* bf = sBattlefieldMgr->GetBattlefieldOf(this);
     return bf && bf->IsWarTime();
 }
 

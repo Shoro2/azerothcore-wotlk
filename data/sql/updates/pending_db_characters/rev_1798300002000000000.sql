@@ -1,6 +1,6 @@
 -- Quest progress of the world tiers above the normal one (PlayerWorldTier.cpp)
-DROP TABLE IF EXISTS `character_queststatus_tier`;
-CREATE TABLE `character_queststatus_tier` (
+-- Only adds: applied a second time it must not take anybody's progress away
+CREATE TABLE IF NOT EXISTS `character_queststatus_tier` (
     `guid` INT UNSIGNED NOT NULL,
     `tier` TINYINT UNSIGNED NOT NULL,
     `quest` INT UNSIGNED NOT NULL,
@@ -21,8 +21,7 @@ CREATE TABLE `character_queststatus_tier` (
     PRIMARY KEY (`guid`, `tier`, `quest`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `character_queststatus_rewarded_tier`;
-CREATE TABLE `character_queststatus_rewarded_tier` (
+CREATE TABLE IF NOT EXISTS `character_queststatus_rewarded_tier` (
     `guid` INT UNSIGNED NOT NULL,
     `tier` TINYINT UNSIGNED NOT NULL,
     `quest` INT UNSIGNED NOT NULL,

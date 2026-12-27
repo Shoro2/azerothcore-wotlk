@@ -1123,6 +1123,12 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
         }
     }
 
+    // The heroic world was switched off while the character was in it: back to
+    // the normal one, with its quests and their items. What was done in the
+    // heroic world stays saved.
+    if (pCurrChar->GetWorldTier() && !sMapMgr->IsWorldTierEnabled())
+        pCurrChar->SetWorldTier(WORLD_TIER_NORMAL);
+
     sScriptMgr->OnPlayerLogin(pCurrChar);
 
     if (pCurrChar->HasAtLoginFlag(AT_LOGIN_FIRST))

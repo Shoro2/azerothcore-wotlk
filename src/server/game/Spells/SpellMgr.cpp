@@ -1146,7 +1146,7 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
                 if (!player)
                     return false;
 
-                Battlefield* Bf = sBattlefieldMgr->GetBattlefieldToZoneId(player->GetZoneId());
+                Battlefield* Bf = sBattlefieldMgr->GetBattlefieldOf(player);
                 if (!Bf || Bf->CanFlyIn() || (!player->HasIncreaseMountedFlightSpeedAura() && !player->HasFlyAura()))
                     return false;
                 break;
@@ -1156,7 +1156,7 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
         case 55164:
         case 55173:
             {
-                Battlefield* Bf = sBattlefieldMgr->GetBattlefieldToZoneId(player->GetZoneId());
+                Battlefield* Bf = sBattlefieldMgr->GetBattlefieldOf(player);
                 return !Bf || Bf->CanFlyIn();
             }
         case 57940: // Essence of Wintergrasp OUTSIDE
@@ -1180,7 +1180,7 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
                 if (!player)
                     return false;
 
-                if (Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(player->GetZoneId()))
+                if (Battlefield* bf = sBattlefieldMgr->GetBattlefieldOf(player))
                     return bf->IsWarTime();
                 break;
             }
@@ -1205,7 +1205,7 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
                 if (!player)
                     return false;
 
-                Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(player->GetZoneId());
+                Battlefield* bf = sBattlefieldMgr->GetBattlefieldOf(player);
 
                 if (!bf || bf->GetTypeId() != BATTLEFIELD_WG)
                     return false;

@@ -1073,7 +1073,7 @@ class spell_wintergrasp_hide_small_elementals_aura : public AuraScript
     void HandlePeriodicDummy(AuraEffect const*  /*aurEff*/)
     {
         Unit* target = GetTarget();
-        Battlefield* Bf = sBattlefieldMgr->GetBattlefieldToZoneId(target->GetZoneId());
+        Battlefield* Bf = sBattlefieldMgr->GetBattlefieldOf(target);
         bool enable = !Bf || !Bf->IsWarTime();
         target->SetPhaseMask(enable ? 1 : 512, true);
         PreventDefaultAction();

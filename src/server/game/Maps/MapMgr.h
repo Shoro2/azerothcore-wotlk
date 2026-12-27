@@ -46,6 +46,8 @@ public:
     void LoadWorldTierConfig();
     void CreateWorldTierMaps();
     [[nodiscard]] bool HasWorldTier(uint32 mapId, uint8 tier) const;
+    // WorldTier.Enable; without it nobody stays in a copy (WorldSession::HandlePlayerLoginFromDB)
+    [[nodiscard]] bool IsWorldTierEnabled() const { return !_worldTierMapIds.empty(); }
     // The copy of the map in that tier, the base map when it has none.
     Map* CreateWorldMap(uint32 mapId, uint8 tier);
     // The base map (when loaded) and every copy of it; empty for instanced maps.

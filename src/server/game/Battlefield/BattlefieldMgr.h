@@ -45,6 +45,8 @@ public:
     void HandlePlayerResurrects(Player* player, uint32 areaflag);
     // return assigned battlefield
     Battlefield* GetBattlefieldToZoneId(uint32 zoneId);
+    // the battlefield something stands in; a copy of the open world (WorldTier.h) has none
+    Battlefield* GetBattlefieldOf(WorldObject const* object);
     Battlefield* GetBattlefieldByBattleId(uint32 battleId);
 
     // True iff the most recent Wintergrasp battle ended with the keep captured.

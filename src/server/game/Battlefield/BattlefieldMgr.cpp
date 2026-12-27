@@ -103,6 +103,12 @@ Battlefield* BattlefieldMgr::GetBattlefieldToZoneId(uint32 zoneId)
     return itr->second;
 }
 
+Battlefield* BattlefieldMgr::GetBattlefieldOf(WorldObject const* object)
+{
+    Map const* map = object->FindMap();
+    return map && map->GetWorldTier() ? nullptr : GetBattlefieldToZoneId(object->GetZoneId());
+}
+
 Battlefield* BattlefieldMgr::GetBattlefieldByBattleId(uint32 battleId)
 {
     for (Battlefield* bf : _battlefieldSet)

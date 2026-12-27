@@ -1,6 +1,6 @@
 -- The raised version of a place: which zones, how strong, which items (WorldTierMgr)
-DROP TABLE IF EXISTS `world_tier_zone`;
-CREATE TABLE `world_tier_zone` (
+-- Only adds: the rows come from mod-turtle-content (world_tier_*.sql)
+CREATE TABLE IF NOT EXISTS `world_tier_zone` (
     `MapId` INT UNSIGNED NOT NULL,
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'world tier, or the spawn mode of an instance',
     `ZoneId` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = the whole map',
@@ -17,8 +17,7 @@ CREATE TABLE `world_tier_zone` (
     PRIMARY KEY (`MapId`, `Difficulty`, `ZoneId`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_area`;
-CREATE TABLE `world_tier_area` (
+CREATE TABLE IF NOT EXISTS `world_tier_area` (
     `MapId` INT UNSIGNED NOT NULL,
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `AreaId` INT UNSIGNED NOT NULL,
@@ -27,8 +26,7 @@ CREATE TABLE `world_tier_area` (
     PRIMARY KEY (`MapId`, `Difficulty`, `AreaId`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_rank`;
-CREATE TABLE `world_tier_rank` (
+CREATE TABLE IF NOT EXISTS `world_tier_rank` (
     `MapId` INT UNSIGNED NOT NULL COMMENT '65535 = every map',
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `Rank` INT UNSIGNED NOT NULL COMMENT 'creature_template.rank',
@@ -42,8 +40,7 @@ CREATE TABLE `world_tier_rank` (
     PRIMARY KEY (`MapId`, `Difficulty`, `Rank`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_creature`;
-CREATE TABLE `world_tier_creature` (
+CREATE TABLE IF NOT EXISTS `world_tier_creature` (
     `MapId` INT UNSIGNED NOT NULL COMMENT '65535 = every map',
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `Entry` INT UNSIGNED NOT NULL,
@@ -58,8 +55,7 @@ CREATE TABLE `world_tier_creature` (
     PRIMARY KEY (`MapId`, `Difficulty`, `Entry`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_item`;
-CREATE TABLE `world_tier_item` (
+CREATE TABLE IF NOT EXISTS `world_tier_item` (
     `MapId` INT UNSIGNED NOT NULL COMMENT '65535 = every map',
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `Item` INT UNSIGNED NOT NULL,
@@ -68,8 +64,7 @@ CREATE TABLE `world_tier_item` (
     PRIMARY KEY (`MapId`, `Difficulty`, `Item`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_spell`;
-CREATE TABLE `world_tier_spell` (
+CREATE TABLE IF NOT EXISTS `world_tier_spell` (
     `MapId` INT UNSIGNED NOT NULL COMMENT '65535 = every map',
     `Difficulty` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `SpellId` INT UNSIGNED NOT NULL,
@@ -80,8 +75,7 @@ CREATE TABLE `world_tier_spell` (
     PRIMARY KEY (`MapId`, `Difficulty`, `SpellId`, `Entry`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-DROP TABLE IF EXISTS `world_tier_quest`;
-CREATE TABLE `world_tier_quest` (
+CREATE TABLE IF NOT EXISTS `world_tier_quest` (
     `Quest` INT UNSIGNED NOT NULL,
     `Include` TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '0 = not a quest of the tiers although its zone is raised',
     `Comment` VARCHAR(255) DEFAULT NULL,

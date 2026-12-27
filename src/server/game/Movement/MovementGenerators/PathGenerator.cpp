@@ -654,8 +654,13 @@ void PathGenerator::BuildPointPath(float const* startPoint, float const* endPoin
             _pointPathLimit);    // maximum number of points
     }
 
-    // Special case with start and end positions very close to each other
-    if (_polyLength == 1 && pointCount == 1 && !(dtResult & DT_SLOPE_TOO_STEEP))
+    // Special case with start and end positions very close to each other.
+    // FindSmoothPath has no step to make once both lie within its slop, also when
+    // the border of two polygons runs between them. That is an arrival, not a
+    // missing path. A corridor that does not lead to the end stays a failure.
+    bool const isShortStep = _polyLength == 1 ||
+        ((_type & PATHFIND_NORMAL) && InRangeYZX(startPoint, endPoint, SMOOTH_PATH_SLOP, 1.0f));
+    if (isShortStep && pointCount == 1 && !(dtResult & DT_SLOPE_TOO_STEEP))
     {
         // First point is start position, append end position
         dtVcopy(&pathPoints[1 * VERTEX_SIZE], endPoint);

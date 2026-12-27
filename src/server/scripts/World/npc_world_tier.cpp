@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Config.h"
 #include "Creature.h"
 #include "CreatureScript.h"
 #include "MapMgr.h"
@@ -46,8 +47,13 @@ public:
     bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 /*sender*/, uint32 action) override
     {
         CloseGossipMenuFor(player);
-        if (action == GOSSIP_ACTION_INFO_DEF + WORLD_TIER_NORMAL || action == GOSSIP_ACTION_INFO_DEF + WORLD_TIER_HEROIC)
-            player->RequestWorldTier(uint8(action - GOSSIP_ACTION_INFO_DEF));
+        if (action != GOSSIP_ACTION_INFO_DEF + WORLD_TIER_NORMAL && action != GOSSIP_ACTION_INFO_DEF + WORLD_TIER_HEROIC)
+            return true;
+
+        // Whoever stands before this person needs no inn; everything else RequestWorldTier has the right words for
+        uint8 const tier = uint8(action - GOSSIP_ACTION_INFO_DEF);
+        if ((tier && player->GetLevel() < sConfigMgr->GetOption<uint32>("WorldTier.MinLevel", 80)) || !player->SwitchWorldTier(tier))
+            player->RequestWorldTier(tier);
         return true;
     }
 };

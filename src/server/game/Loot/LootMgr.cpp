@@ -29,6 +29,7 @@
 #include "SpellMgr.h"
 #include "Util.h"
 #include "World.h"
+#include "WorldTierMgr.h"
 
 ServerConfigs const qualityToRate[] =
 {
@@ -560,6 +561,10 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
     // Initial group is 0, top level set to True
     tab->Process(*this, store, lootMode, lootOwner, 0, true);          // Processing is done there, callback via Loot::AddItem()
 
+    // what lies in a bag, a letter or a crafted thing is the same in every world
+    if (&store == &LootTemplates_Creature || &store == &LootTemplates_Gameobject || &store == &LootTemplates_Pickpocketing
+        || &store == &LootTemplates_Skinning || &store == &LootTemplates_Fishing)
+        sWorldTierMgr->RaiseLoot(*this, lootOwner);
     sScriptMgr->OnAfterLootTemplateProcess(this, tab, store, lootOwner, personal, noEmptyError, lootMode);
 
     // Setting access rights for group loot case

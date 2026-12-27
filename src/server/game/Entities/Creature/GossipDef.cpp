@@ -26,6 +26,7 @@
 #include "ScriptMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "WorldTierMgr.h"
 
 GossipMenu::GossipMenu()
 {
@@ -435,10 +436,11 @@ void PlayerMenu::SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGU
             if (!quest->RewardChoiceItemId[i])
                 continue;
 
-            data << uint32(quest->RewardChoiceItemId[i]);
+            uint32 const itemId = sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardChoiceItemId[i]);
+            data << uint32(itemId);
             data << uint32(quest->RewardChoiceItemCount[i]);
 
-            if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->RewardChoiceItemId[i]))
+            if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId))
                 data << uint32(itemTemplate->DisplayInfoID);
             else
                 data << uint32(0x00);
@@ -451,10 +453,11 @@ void PlayerMenu::SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGU
             if (!quest->RewardItemId[i])
                 continue;
 
-            data << uint32(quest->RewardItemId[i]);
+            uint32 const itemId = sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardItemId[i]);
+            data << uint32(itemId);
             data << uint32(quest->RewardItemIdCount[i]);
 
-            if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->RewardItemId[i]))
+            if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId))
                 data << uint32(itemTemplate->DisplayInfoID);
             else
                 data << uint32(0);
@@ -692,10 +695,11 @@ void PlayerMenu::SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUI
     data << uint32(quest->GetRewChoiceItemsCount());
     for (uint32 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
     {
-        data << uint32(quest->RewardChoiceItemId[i]);
+        uint32 const itemId = sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardChoiceItemId[i]);
+        data << uint32(itemId);
         data << uint32(quest->RewardChoiceItemCount[i]);
 
-        if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->RewardChoiceItemId[i]))
+        if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId))
             data << uint32(itemTemplate->DisplayInfoID);
         else
             data << uint32(0);
@@ -704,10 +708,11 @@ void PlayerMenu::SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUI
     data << uint32(quest->GetRewItemsCount());
     for (uint32 i = 0; i < quest->GetRewItemsCount(); ++i)
     {
-        data << uint32(quest->RewardItemId[i]);
+        uint32 const itemId = sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardItemId[i]);
+        data << uint32(itemId);
         data << uint32(quest->RewardItemIdCount[i]);
 
-        if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->RewardItemId[i]))
+        if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId))
             data << uint32(itemTemplate->DisplayInfoID);
         else
             data << uint32(0);

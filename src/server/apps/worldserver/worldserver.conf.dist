@@ -1446,6 +1446,31 @@ WorldTier.ShareTerrain = 1
 WorldTier.IdleInterval = 1000
 
 #
+#    WorldTier.MinLevel
+#        Description: The level a character needs to go to the heroic copy.
+#        Default:     80
+
+WorldTier.MinLevel = 80
+
+#
+#    WorldTier.CurrencyItem
+#        Description: Uncommon and better weapons and armor without a raised copy of their own become this
+#                     item in the loot of a raised place.
+#        Default:     0 - (They stay what they are)
+
+WorldTier.CurrencyItem = 0
+
+#
+#    WorldTier.QuestMoney
+#    WorldTier.CreatureMoney
+#        Description: Money (in copper) of a finished quest and of a killed creature in a raised place.
+#        Default:     50000 - (WorldTier.QuestMoney)
+#                     4000  - (WorldTier.CreatureMoney)
+
+WorldTier.QuestMoney = 50000
+WorldTier.CreatureMoney = 4000
+
+#
 #     DontCacheRandomMovementPaths
 #        Description: Random movement paths (calculated using MoveMaps) can be cached to save cpu time,
 #                     but this may use up considerable amount of memory and can be prevented by setting this option to 1.

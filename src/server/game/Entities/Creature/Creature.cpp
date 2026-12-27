@@ -56,6 +56,7 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include "WorldTierMgr.h"
 
 // How far (yards, squared) a wandering creature may travel between refreshes of its swim / fly / hover
 // movement flags. Combat / cell-change / zone-wide-visible creatures refresh immediately in
@@ -1521,6 +1522,7 @@ void Creature::SelectLevel(bool changelevel)
     uint8 maxlevel = std::max(cInfo->maxlevel, cInfo->minlevel);
     uint8 level = minlevel == maxlevel ? minlevel : urand(minlevel, maxlevel);
 
+    level = sWorldTierMgr->RaiseLevel(this, level);
     sScriptMgr->OnBeforeCreatureSelectLevel(cInfo, this, level);
 
     if (changelevel)
@@ -1570,6 +1572,7 @@ void Creature::SelectLevel(bool changelevel)
     SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, BASE_VALUE, stats->AttackPower);
     SetStatFlatModifier(UNIT_MOD_ATTACK_POWER_RANGED, BASE_VALUE, stats->RangedAttackPower);
 
+    sWorldTierMgr->RaiseStats(this);
     sScriptMgr->OnCreatureSelectLevel(cInfo, this);
 }
 

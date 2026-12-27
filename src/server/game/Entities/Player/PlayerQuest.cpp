@@ -34,6 +34,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "WorldSession.h"
+#include "WorldTierMgr.h"
 
 /*********************************************************/
 /***                    QUEST SYSTEM                   ***/
@@ -42,6 +43,8 @@
 int32 Player::GetQuestLevel(Quest const* quest) const
 {
     if (!quest)
+        return GetLevel();
+    if (GetWorldTier() && sWorldTierMgr->IsTierQuest(quest->GetQuestId()))
         return GetLevel();
     if (LocalLevelScaling::QuestEnabled.load(std::memory_order_relaxed))
         return LocalLevelScaling::ScaleQuestLevel(quest->GetQuestLevel(), GetLevel());
@@ -526,7 +529,7 @@ bool Player::CanRewardQuest(Quest const* quest, uint32 reward, bool msg)
     {
         if (quest->RewardChoiceItemId[reward])
         {
-            InventoryResult res = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, FactionRewardItem(this, quest->RewardChoiceItemId[reward]), quest->RewardChoiceItemCount[reward]);
+            InventoryResult res = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, sWorldTierMgr->GetQuestRewardItem(this, quest, FactionRewardItem(this, quest->RewardChoiceItemId[reward])), quest->RewardChoiceItemCount[reward]);
             if (res != EQUIP_ERR_OK)
             {
                 SendEquipError(res, nullptr, nullptr, quest->RewardChoiceItemId[reward]);
@@ -541,7 +544,7 @@ bool Player::CanRewardQuest(Quest const* quest, uint32 reward, bool msg)
         {
             if (quest->RewardItemId[i])
             {
-                InventoryResult res = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, FactionRewardItem(this, quest->RewardItemId[i]), quest->RewardItemIdCount[i]);
+                InventoryResult res = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, sWorldTierMgr->GetQuestRewardItem(this, quest, FactionRewardItem(this, quest->RewardItemId[i])), quest->RewardItemIdCount[i]);
                 if (res != EQUIP_ERR_OK)
                 {
                     SendEquipError(res, nullptr, nullptr, quest->RewardItemId[i]);
@@ -744,7 +747,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     if (quest->GetRewChoiceItemsCount())
     {
-        if (uint32 itemId = FactionRewardItem(this, quest->RewardChoiceItemId[reward]))
+        if (uint32 itemId = sWorldTierMgr->GetQuestRewardItem(this, quest, FactionRewardItem(this, quest->RewardChoiceItemId[reward])))
         {
             ItemPosCountVec dest;
             if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, quest->RewardChoiceItemCount[reward]) == EQUIP_ERR_OK)
@@ -765,7 +768,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     {
         for (uint32 i = 0; i < quest->GetRewItemsCount(); ++i)
         {
-            if (uint32 itemId = FactionRewardItem(this, quest->RewardItemId[i]))
+            if (uint32 itemId = sWorldTierMgr->GetQuestRewardItem(this, quest, FactionRewardItem(this, quest->RewardItemId[i])))
             {
                 ItemPosCountVec dest;
                 if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, quest->RewardItemIdCount[i]) == EQUIP_ERR_OK)
@@ -803,6 +806,8 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
+        if (GetWorldTier() && sWorldTierMgr->IsTierQuest(quest_id))
+            moneyRew = std::max(moneyRew, int32(sWorldTierMgr->GetQuestMoney()));
     }
     else
     {

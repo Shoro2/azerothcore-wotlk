@@ -73,6 +73,7 @@
 #include "Vehicle.h"
 #include "World.h"
 #include "WorldPacket.h"
+#include "WorldTierMgr.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -1550,6 +1551,9 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
     uint32 crTypeMask = victim->GetCreatureTypeMask();
 
      // Script Hook For CalculateSpellDamageTaken -- Allow scripts to change the Damage post class mitigation calculations
+    if (damageInfo->attacker && damageInfo->attacker->IsCreature())
+        damage = sWorldTierMgr->RaiseSpellDamage(damageInfo->attacker->ToCreature(), damageInfo->target, spellInfo, damage);
+
     sScriptMgr->ModifySpellDamageTaken(damageInfo->target, damageInfo->attacker, damage, spellInfo);
 
     if (victim->GetAI())
@@ -8586,7 +8590,7 @@ void Unit::SendHealSpellLog(HealInfo const& healInfo, bool critical)
 
 int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
-    uint32 heal = healInfo.GetHeal();
+    uint32 heal = sWorldTierMgr->RaiseHeal(this, healInfo.GetSpellInfo(), healInfo.GetHeal());
     sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
     healInfo.SetHeal(heal);
 
@@ -14489,6 +14493,7 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
 
             if (creature->GetLootMode())
                 loot->generateMoneyLoot(creature->GetCreatureTemplate()->mingold, creature->GetCreatureTemplate()->maxgold);
+                loot->gold = sWorldTierMgr->RaiseMoney(creature, loot->gold);
 
             if (group)
             {

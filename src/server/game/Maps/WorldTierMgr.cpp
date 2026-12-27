@@ -1,0 +1,385 @@
+/*
+ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "WorldTierMgr.h"
+#include "Config.h"
+#include "Creature.h"
+#include "DatabaseEnv.h"
+#include "Log.h"
+#include "LootMgr.h"
+#include "Map.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "SpellInfo.h"
+#include "TemporarySummon.h"
+#include "World.h"
+#include <cmath>
+
+namespace
+{
+    // Rows with this map apply to every map without a row of its own
+    constexpr uint32 ANY_MAP = 65535;
+
+    constexpr char const* CREATURE_DATA = "WorldTier";
+
+    // What a creature hits for with one swing before its own modifiers
+    float GetSwing(CreatureBaseStats const* stats, uint8 expansion)
+    {
+        return stats->BaseDamage[expansion] * 1.25f + stats->AttackPower / 14.0f * 2.0f;
+    }
+
+    float Blend(float const (&range)[2], float progress)
+    {
+        return range[0] * std::pow(range[1] / range[0], progress);
+    }
+
+    // A place's own row, or the one for every map
+    template<class Container>
+    typename Container::mapped_type const* FindRow(Container const& rows, uint32 mapId, uint8 difficulty, uint32 id)
+    {
+        auto itr = rows.find({ mapId, difficulty, id });
+        if (itr == rows.end())
+            itr = rows.find({ ANY_MAP, difficulty, id });
+        return itr != rows.end() ? &itr->second : nullptr;
+    }
+}
+
+WorldTierMgr* WorldTierMgr::instance()
+{
+    static WorldTierMgr instance;
+    return &instance;
+}
+
+void WorldTierMgr::LoadFromDB()
+{
+    _zones.clear();
+    _ranks.clear();
+    _creatures.clear();
+    _items.clear();
+    _spells.clear();
+
+    _currency = sConfigMgr->GetOption<uint32>("WorldTier.CurrencyItem", 0);
+    _questMoney = sConfigMgr->GetOption<uint32>("WorldTier.QuestMoney", 50000);
+    _creatureMoney = sConfigMgr->GetOption<uint32>("WorldTier.CreatureMoney", 4000);
+
+    if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `ZoneId`, `LevelMin`, `LevelMax`, `HealthStart`, `HealthEnd`, `DamageStart`, "
+        "`DamageEnd`, `SpellStart`, `SpellEnd`, `Quests` FROM `world_tier_zone`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            WorldTierZone zone;
+            zone.LevelMin = fields[3].Get<uint8>();
+            zone.LevelMax = std::max(fields[4].Get<uint8>(), zone.LevelMin);
+            for (uint8 i = 0; i < 2; ++i)
+            {
+                zone.Health[i] = std::max(fields[5 + i].Get<float>(), 0.01f);
+                zone.Damage[i] = std::max(fields[7 + i].Get<float>(), 0.01f);
+                zone.Spell[i] = std::max(fields[9 + i].Get<float>(), 0.01f);
+            }
+            zone.Quests = fields[11].Get<bool>();
+            _zones[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = zone;
+        } while (result->NextRow());
+    }
+
+    auto loadStrength = [](char const* table, char const* key, auto& rows)
+    {
+        if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `{}`, `Level`, `Health`, `Damage`, `Spell` FROM `{}`", key, table))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] =
+                    { fields[3].Get<uint8>(), fields[4].Get<float>(), fields[5].Get<float>(), fields[6].Get<float>() };
+            } while (result->NextRow());
+        }
+    };
+    loadStrength("world_tier_rank", "Rank", _ranks);
+    loadStrength("world_tier_creature", "Entry", _creatures);
+
+    if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `Item`, `Copy`, `Count` FROM `world_tier_item`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const copy = fields[3].Get<uint32>();
+            if (!sObjectMgr->GetItemTemplate(copy))
+            {
+                LOG_ERROR("sql.sql", "Table `world_tier_item` names item {} as the copy of {}, but it does not exist.", copy, fields[2].Get<uint32>());
+                continue;
+            }
+            _items[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = { copy, fields[4].Get<float>() };
+        } while (result->NextRow());
+    }
+
+    if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `SpellId`, `Entry`, `Mode`, `Value` FROM `world_tier_spell`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            _spells[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>(), fields[3].Get<uint32>() }] =
+                { WorldTierSpellMode(fields[4].Get<uint8>()), fields[5].Get<float>() };
+        } while (result->NextRow());
+    }
+
+    LoadQuests();
+    LOG_INFO("server.loading", ">> Loaded the world tier: {} zones, {} creatures, {} items, {} spells, {} quests", _zones.size(), _creatures.size(),
+        _items.size(), _spells.size(), _quests.size());
+}
+
+void WorldTierMgr::LoadQuests()
+{
+    _quests.clear();
+
+    std::unordered_set<int32> zones;
+    for (auto const& [key, zone] : _zones)
+        if (zone.Quests && std::get<2>(key))
+            zones.insert(int32(std::get<2>(key)));
+
+    if (!zones.empty())
+        for (auto const& [questId, quest] : sObjectMgr->GetQuestTemplates())
+            // class and profession quests stay what they are, and so does what comes back by itself
+            if (zones.contains(quest->GetZoneOrSort()) && !quest->GetRequiredClasses() && !quest->GetRequiredSkill() && !quest->IsRepeatable()
+                && !quest->IsDailyOrWeekly() && !quest->IsMonthly() && !quest->IsSeasonal())
+                _quests.insert(questId);
+
+    if (QueryResult result = WorldDatabase.Query("SELECT `Quest`, `Include` FROM `world_tier_quest`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            if (fields[1].Get<bool>())
+                _quests.insert(fields[0].Get<uint32>());
+            else
+                _quests.erase(fields[0].Get<uint32>());
+        } while (result->NextRow());
+    }
+}
+
+bool WorldTierMgr::GetPlace(Map const* map, PlaceKey& place)
+{
+    if (!map)
+        return false;
+
+    place = { map->GetId(), map->Instanceable() ? uint8(map->GetSpawnMode()) : map->GetWorldTier() };
+    return place.second != 0;
+}
+
+WorldTierZone const* WorldTierMgr::GetZone(PlaceKey const& place, uint32 zoneId) const
+{
+    auto itr = _zones.find({ place.first, place.second, zoneId });
+    if (itr == _zones.end())
+        itr = _zones.find({ place.first, place.second, 0 });
+    return itr != _zones.end() ? &itr->second : nullptr;
+}
+
+bool WorldTierMgr::IsRaisable(Creature const* creature)
+{
+    CreatureTemplate const* info = creature->GetCreatureTemplate();
+    if (creature->IsPet() || creature->IsTotem() || info->type == CREATURE_TYPE_CRITTER || info->type == CREATURE_TYPE_NON_COMBAT_PET
+        || info->HasFlagsExtra(CREATURE_FLAG_EXTRA_TRIGGER))
+        return false;
+
+    // What a player calls keeps the strength the player gives it
+    if (creature->IsSummon())
+        if (creature->ToTempSummon()->GetSummonerGUID().IsPlayer())
+            return false;
+
+    return true;
+}
+
+WorldTierStrength WorldTierMgr::GetStrength(PlaceKey const& place, Creature const* creature) const
+{
+    WorldTierStrength strength;
+    strength.Level = 80;
+    if (WorldTierStrength const* rank = FindRow(_ranks, place.first, place.second, creature->GetCreatureTemplate()->rank))
+        strength = *rank;
+
+    if (WorldTierStrength const* own = FindRow(_creatures, place.first, place.second, creature->GetEntry()))
+    {
+        if (own->Level)
+            strength.Level = own->Level;
+        strength.Health *= own->Health;
+        strength.Damage *= own->Damage;
+        strength.Spell *= own->Spell;
+    }
+    return strength;
+}
+
+uint8 WorldTierMgr::RaiseLevel(Creature* creature, uint8 level) const
+{
+    PlaceKey place;
+    if (!GetPlace(creature->FindMap(), place) || !GetZone(place, creature->GetZoneId()) || !IsRaisable(creature))
+    {
+        creature->CustomData.Erase(CREATURE_DATA);
+        return level;
+    }
+
+    creature->CustomData.GetDefault<WorldTierCreatureData>(CREATURE_DATA)->OriginalLevel = level;
+    return std::max(level, GetStrength(place, creature).Level);
+}
+
+void WorldTierMgr::RaiseStats(Creature* creature) const
+{
+    auto* data = creature->CustomData.Get<WorldTierCreatureData>(CREATURE_DATA);
+    PlaceKey place;
+    if (!data || !GetPlace(creature->FindMap(), place))
+        return;
+
+    WorldTierZone const* zone = GetZone(place, creature->GetZoneId());
+    CreatureTemplate const* info = creature->GetCreatureTemplate();
+    CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(creature->GetLevel(), info->unit_class);
+    CreatureBaseStats const* originalStats = sObjectMgr->GetCreatureBaseStats(data->OriginalLevel, info->unit_class);
+    if (!zone || !stats || !originalStats)
+        return;
+
+    WorldTierStrength const strength = GetStrength(place, creature);
+    float const span = float(zone->LevelMax - zone->LevelMin);
+    float const progress = span > 0.0f ? std::clamp((float(data->OriginalLevel) - float(zone->LevelMin)) / span, 0.0f, 1.0f) : 0.0f;
+    float const damage = Blend(zone->Damage, progress) * strength.Damage;
+    float const spell = Blend(zone->Spell, progress) * strength.Spell;
+
+    float const originalHealth = std::max(1.0f, originalStats->BaseHealth[info->expansion] * info->ModHealth);
+    float const health = std::max(1.0f, stats->BaseHealth[EXPANSION_WRATH_OF_THE_LICH_KING] * info->ModHealth * Blend(zone->Health, progress) * strength.Health);
+    creature->SetCreateHealth(uint32(health));
+    creature->SetMaxHealth(uint32(health));
+    creature->SetHealth(uint32(health));
+    creature->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, std::floor(health));
+    creature->ResetPlayerDamageReq();
+
+    float const baseDamage = stats->BaseDamage[EXPANSION_WRATH_OF_THE_LICH_KING] * damage;
+    for (WeaponAttackType attack : { BASE_ATTACK, OFF_ATTACK, RANGED_ATTACK })
+    {
+        creature->SetBaseWeaponDamage(attack, MINDAMAGE, baseDamage);
+        creature->SetBaseWeaponDamage(attack, MAXDAMAGE, baseDamage * 1.5f);
+    }
+    creature->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, BASE_VALUE, stats->AttackPower * damage);
+    creature->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER_RANGED, BASE_VALUE, stats->RangedAttackPower * damage);
+
+    // A spell keeps its weight next to the creature's own blows. The core lifts spells that carry "scales with level" itself, but only
+    // inside the creature's old expansion.
+    data->SpellFactor = GetSwing(stats, EXPANSION_WRATH_OF_THE_LICH_KING) / std::max(0.1f, GetSwing(originalStats, info->expansion)) * spell;
+    data->ScaledSpellFactor = stats->BaseDamage[EXPANSION_WRATH_OF_THE_LICH_KING] / std::max(0.1f, stats->BaseDamage[info->expansion]) * spell;
+    data->HealFactor = health / originalHealth;
+    data->ScaledHealFactor = data->HealFactor * std::max(0.1f, originalStats->BaseDamage[info->expansion]) / std::max(0.1f, stats->BaseDamage[info->expansion]);
+}
+
+WorldTierCreatureData const* WorldTierMgr::GetCreatureData(Unit const* unit)
+{
+    return unit && unit->IsCreature() ? unit->CustomData.Get<WorldTierCreatureData>(CREATURE_DATA) : nullptr;
+}
+
+int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage) const
+{
+    WorldTierCreatureData const* data = GetCreatureData(caster);
+    PlaceKey place;
+    if (!data || !spellInfo || damage <= 0 || !GetPlace(caster->FindMap(), place))
+        return damage;
+
+    float factor = data->SpellFactor;
+    if (spellInfo->HasEffect(SPELL_EFFECT_WEAPON_DAMAGE) || spellInfo->HasEffect(SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL)
+        || spellInfo->HasEffect(SPELL_EFFECT_WEAPON_PERCENT_DAMAGE) || spellInfo->HasEffect(SPELL_EFFECT_NORMALIZED_WEAPON_DMG))
+        factor = 1.0f;                                      // the blow behind it is raised already
+    else if (spellInfo->HasAttribute(SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL))
+        factor = data->ScaledSpellFactor;
+
+    WorldTierSpell const* own = nullptr;
+    for (uint32 mapId : { place.first, ANY_MAP })
+        for (uint32 entry : { caster->GetEntry(), 0u })
+            if (!own)
+                if (auto itr = _spells.find({ mapId, place.second, spellInfo->Id, entry }); itr != _spells.end())
+                    own = &itr->second;
+
+    if (own)
+    {
+        if (own->Mode == WORLD_TIER_SPELL_AS_IS)
+            return damage;
+        if (own->Mode == WORLD_TIER_SPELL_HEALTH_SHARE)
+            return victim ? int32(victim->CountPctFromMaxHealth(1) * own->Value) : damage;
+        factor *= own->Value;
+    }
+    return int32(std::min(double(damage) * factor, 2000000000.0));
+}
+
+uint32 WorldTierMgr::RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const
+{
+    WorldTierCreatureData const* data = GetCreatureData(healer);
+    if (!data || !spellInfo || spellInfo->HasEffect(SPELL_EFFECT_HEAL_PCT) || spellInfo->HasEffect(SPELL_EFFECT_HEAL_MAX_HEALTH))
+        return heal;
+
+    float const factor = spellInfo->HasAttribute(SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL) ? std::max(1.0f, data->ScaledHealFactor) : data->HealFactor;
+    return uint32(std::min(double(heal) * factor, 2000000000.0));
+}
+
+WorldTierItem const* WorldTierMgr::GetItem(PlaceKey const& place, uint32 itemId) const
+{
+    return FindRow(_items, place.first, place.second, itemId);
+}
+
+void WorldTierMgr::RaiseLoot(Loot& loot, Player const* owner) const
+{
+    PlaceKey place;
+    if (_items.empty() || !owner || !GetPlace(owner->FindMap(), place) || !GetZone(place, owner->GetZoneId()))
+        return;
+
+    auto raise = [&](LootItem& item)
+    {
+        ItemTemplate const* original = sObjectMgr->GetItemTemplate(item.itemid);
+        if (!original)
+            return;
+
+        if (WorldTierItem const* own = GetItem(place, item.itemid))
+        {
+            item.itemid = own->Copy;
+            item.count = uint8(std::clamp(std::lround(item.count * own->Count), 1l, 255l));
+        }
+        else if (_currency && original->Quality >= ITEM_QUALITY_UNCOMMON && original->RequiredLevel < 80
+            && (original->Class == ITEM_CLASS_WEAPON || original->Class == ITEM_CLASS_ARMOR))
+        {
+            item.itemid = _currency;
+            item.count = 1;
+        }
+        else
+            return;
+
+        item.randomSuffix = 0;
+        item.randomPropertyId = 0;
+    };
+
+    for (LootItem& item : loot.items)
+        raise(item);
+}
+
+uint32 WorldTierMgr::RaiseMoney(Creature const* creature, uint32 gold) const
+{
+    if (!gold || !GetCreatureData(creature))
+        return gold;
+
+    uint32 const rank = creature->GetCreatureTemplate()->rank;
+    return std::max(gold, urand(_creatureMoney / 2, _creatureMoney * 3 / 2) * (rank ? 5 : 1));
+}
+
+uint32 WorldTierMgr::GetQuestRewardItem(Player const* player, Quest const* quest, uint32 itemId) const
+{
+    if (!itemId || !player || !player->GetWorldTier() || !IsTierQuest(quest->GetQuestId()))
+        return itemId;
+
+    // The person who takes the quest back may live on another map than the quest
+    WorldTierItem const* own = GetItem({ player->GetMapId(), player->GetWorldTier() }, itemId);
+    return own ? own->Copy : itemId;
+}

@@ -1,0 +1,135 @@
+/*
+ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef ACORE_WORLD_TIER_MGR_H
+#define ACORE_WORLD_TIER_MGR_H
+
+#include "DataMap.h"
+#include "Define.h"
+#include "WorldTier.h"
+#include <map>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+
+class Creature;
+class Map;
+class Player;
+class Quest;
+class SpellInfo;
+class Unit;
+struct Loot;
+
+// What the raised version of a place does with its creatures, items and
+// quests. Every table is keyed by map AND difficulty: a copy of the open world
+// asks with its tier, an instance with its spawn mode, so a heroic version of
+// an old dungeon uses the same tables.
+struct WorldTierZone
+{
+    uint8 LevelMin;         // original level of the easiest creatures
+    uint8 LevelMax;         // and of the hardest ones
+    float Health[2];        // factor at the start and at the end of the zone
+    float Damage[2];
+    float Spell[2];
+    bool Quests;            // its quests have a progress of their own
+};
+
+struct WorldTierStrength
+{
+    uint8 Level = 0;
+    float Health = 1.0f;
+    float Damage = 1.0f;
+    float Spell = 1.0f;
+};
+
+struct WorldTierItem
+{
+    uint32 Copy;
+    float Count;
+};
+
+enum WorldTierSpellMode : uint8
+{
+    WORLD_TIER_SPELL_FACTOR       = 0,  // times Value, on top of the creature's factor
+    WORLD_TIER_SPELL_HEALTH_SHARE = 1,  // Value percent of the victim's maximum health
+    WORLD_TIER_SPELL_AS_IS        = 2   // untouched
+};
+
+struct WorldTierSpell
+{
+    WorldTierSpellMode Mode;
+    float Value;
+};
+
+struct WorldTierCreatureData : public DataMap::Base
+{
+    uint8 OriginalLevel = 0;
+    float SpellFactor = 1.0f;       // spells with a fixed damage
+    float ScaledSpellFactor = 1.0f; // spells the core already lifts by level
+    float HealFactor = 1.0f;
+    float ScaledHealFactor = 1.0f;
+};
+
+class WorldTierMgr
+{
+public:
+    static WorldTierMgr* instance();
+
+    void LoadFromDB();
+
+    // Creature::SelectLevel: the level of a raised creature, then its stats
+    [[nodiscard]] uint8 RaiseLevel(Creature* creature, uint8 level) const;
+    void RaiseStats(Creature* creature) const;
+    [[nodiscard]] static WorldTierCreatureData const* GetCreatureData(Unit const* unit);
+
+    [[nodiscard]] int32 RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage) const;
+    [[nodiscard]] uint32 RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const;
+
+    // Swaps the original pieces for their raised copies
+    void RaiseLoot(Loot& loot, Player const* owner) const;
+    [[nodiscard]] uint32 RaiseMoney(Creature const* creature, uint32 gold) const;
+    [[nodiscard]] uint32 GetQuestRewardItem(Player const* player, Quest const* quest, uint32 itemId) const;
+    [[nodiscard]] uint32 GetQuestMoney() const { return _questMoney; }
+
+    // A quest of a raised zone: every tier has its own progress of it
+    [[nodiscard]] bool IsTierQuest(uint32 questId) const { return _quests.contains(questId); }
+    [[nodiscard]] std::unordered_set<uint32> const& GetTierQuests() const { return _quests; }
+
+private:
+    typedef std::pair<uint32, uint8> PlaceKey;              // map, difficulty
+
+    [[nodiscard]] static bool GetPlace(Map const* map, PlaceKey& place);
+    [[nodiscard]] static bool IsRaisable(Creature const* creature);
+    [[nodiscard]] WorldTierZone const* GetZone(PlaceKey const& place, uint32 zoneId) const;
+    [[nodiscard]] WorldTierStrength GetStrength(PlaceKey const& place, Creature const* creature) const;
+    [[nodiscard]] WorldTierItem const* GetItem(PlaceKey const& place, uint32 itemId) const;
+    void LoadQuests();
+
+    std::map<std::tuple<uint32, uint8, uint32>, WorldTierZone> _zones;
+    std::map<std::tuple<uint32, uint8, uint32>, WorldTierStrength> _ranks;
+    std::map<std::tuple<uint32, uint8, uint32>, WorldTierStrength> _creatures;
+    std::map<std::tuple<uint32, uint8, uint32>, WorldTierItem> _items;
+    std::map<std::tuple<uint32, uint8, uint32, uint32>, WorldTierSpell> _spells;
+    std::unordered_set<uint32> _quests;
+    uint32 _currency = 0;
+    uint32 _questMoney = 0;
+    uint32 _creatureMoney = 0;
+};
+
+#define sWorldTierMgr WorldTierMgr::instance()
+
+#endif

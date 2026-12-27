@@ -23,6 +23,7 @@
 #include "MapMgr.h"
 #include "Player.h"
 #include "RBAC.h"
+#include "WorldTierMgr.h"
 
 using namespace Acore::ChatCommands;
 
@@ -42,10 +43,19 @@ public:
             { "stats", HandleStatsCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "reset", HandleResetCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
             { "load",  HandleLoadCommand,  rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "reload", HandleReloadCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::Yes },
+            { "creature", HandleCreatureCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::No },
+        };
+        // For every player; /fl uses them too
+        static ChatCommandTable worldCommandTable =
+        {
+            { "heroic", HandleWorldHeroicCommand, SEC_PLAYER, Console::No },
+            { "normal", HandleWorldNormalCommand, SEC_PLAYER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
-            { "worldtier", worldTierCommandTable }
+            { "worldtier", worldTierCommandTable },
+            { "world", worldCommandTable }
         };
         return commandTable;
     }
@@ -56,6 +66,18 @@ private:
         if (!target)
             target = PlayerIdentifier::FromTargetOrSelf(handler);
         return target ? target->GetConnectedPlayer() : nullptr;
+    }
+
+    static bool HandleWorldHeroicCommand(ChatHandler* handler)
+    {
+        handler->GetPlayer()->RequestWorldTier(WORLD_TIER_HEROIC);
+        return true;
+    }
+
+    static bool HandleWorldNormalCommand(ChatHandler* handler)
+    {
+        handler->GetPlayer()->RequestWorldTier(WORLD_TIER_NORMAL);
+        return true;
     }
 
     static bool HandleInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
@@ -107,6 +129,43 @@ private:
     {
         sMapMgr->DoForAllMaps([](Map* map) { map->ResetUpdateTimeStats(); });
         handler->SendSysMessage("update times start again");
+        return true;
+    }
+
+    // Reads the tables again and gives every creature of the copies its new strength
+    static bool HandleReloadCommand(ChatHandler* handler)
+    {
+        sWorldTierMgr->LoadFromDB();
+        uint32 count = 0;
+        sMapMgr->DoForAllMaps([&](Map* map)
+        {
+            if (!map->Instanceable() && !map->GetWorldTier())
+                return;
+
+            for (auto const& [guid, creature] : map->GetCreatureBySpawnIdStore())
+                if (creature->IsAlive() && !creature->IsInCombat())
+                {
+                    creature->SelectLevel();
+                    creature->UpdateAllStats();
+                    creature->SetFullHealth();
+                    ++count;
+                }
+        });
+        handler->PSendSysMessage("world tier tables read, {} creatures raised again", count);
+        return true;
+    }
+
+    static bool HandleCreatureCommand(ChatHandler* handler)
+    {
+        Creature* creature = handler->getSelectedCreature();
+        if (!creature)
+            return false;
+
+        WorldTierCreatureData const* data = WorldTierMgr::GetCreatureData(creature);
+        handler->PSendSysMessage("{} ({}): level {} (was {}), health {}, blow {:.0f}-{:.0f}, armor {}, spells x{:.1f} (scaled x{:.1f}), heals x{:.1f}",
+            creature->GetName(), creature->GetEntry(), creature->GetLevel(), data ? data->OriginalLevel : creature->GetLevel(), creature->GetMaxHealth(),
+            creature->GetFloatValue(UNIT_FIELD_MINDAMAGE), creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE), creature->GetArmor(),
+            data ? data->SpellFactor : 1.0f, data ? data->ScaledSpellFactor : 1.0f, data ? data->HealFactor : 1.0f);
         return true;
     }
 

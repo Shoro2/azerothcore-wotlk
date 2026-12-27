@@ -102,6 +102,7 @@
 #include "WorldSessionMgr.h"
 #include "WorldState.h"
 #include "WorldStateDefines.h"
+#include "WorldTierMgr.h"
 #include <boost/asio/ip/address.hpp>
 #include <cmath>
 
@@ -969,6 +970,7 @@ void World::SetInitialWorldSettings()
     sBattlefieldMgr->InitBattlefield();
 
     sMapMgr->LoadWorldTierConfig();
+    sWorldTierMgr->LoadFromDB();
     sMapMgr->CreateWorldTierMaps();
 
     LOG_INFO("server.loading", "Loading Transports...");

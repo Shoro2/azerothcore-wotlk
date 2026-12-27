@@ -105,6 +105,7 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include "WorldTierMgr.h"
 
 enum CustomEquipmentSpells : uint32
 {
@@ -1698,6 +1699,7 @@ void Player::SetWorldTier(uint8 tier)
 {
     _worldTier = tier;
     UpdatePlayerSetting("core.world_tier", 0, tier);
+    SwapWorldTierQuests(tier, false);
 }
 
 bool Player::SwitchWorldTier(uint8 tier)
@@ -1713,6 +1715,9 @@ bool Player::SwitchWorldTier(uint8 tier)
     if (tier != WORLD_TIER_NORMAL && !sMapMgr->HasWorldTier(GetMapId(), tier))
         return false;
 
+    if (GetWorldTierQuestSlots(tier) > MAX_QUEST_LOG_SIZE)
+        return false;
+
     uint8 const previous = GetWorldTier();
     SetWorldTier(tier);
     if (TeleportTo(GetMapId(), GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation()))
@@ -1720,6 +1725,27 @@ bool Player::SwitchWorldTier(uint8 tier)
 
     SetWorldTier(previous);
     return false;
+}
+
+bool Player::RequestWorldTier(uint8 tier)
+{
+    char const* problem = nullptr;
+    if (tier == GetWorldTier())
+        problem = tier ? "You are in the heroic world already." : "You are in the normal world already.";
+    else if (tier && GetLevel() < sConfigMgr->GetOption<uint32>("WorldTier.MinLevel", 80))
+        problem = "The heroic world is for characters of level 80.";
+    else if (IsInCombat())
+        problem = "You cannot change the world while in combat.";
+    else if (!HasRestFlag(REST_FLAG_IN_CITY) && !HasRestFlag(REST_FLAG_IN_TAVERN))
+        problem = "You can change the world only in a town or an inn.";
+    else if (GetWorldTierQuestSlots(tier) > MAX_QUEST_LOG_SIZE)
+        problem = "Your quest log has no room for the quests you have in the other world.";
+    else if (!SwitchWorldTier(tier))
+        problem = "You cannot change the world here.";
+
+    if (problem)
+        ChatHandler(GetSession()).SendSysMessage(problem);
+    return !problem;
 }
 
 bool Player::TeleportToEntryPoint()
@@ -4569,6 +4595,14 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 trans->Append(stmt);
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_TIER);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED_TIER);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 

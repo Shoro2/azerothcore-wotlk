@@ -73,6 +73,7 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include "WorldTierMgr.h"
 
 /*********************************************************/
 /***                    STORAGE SYSTEM                 ***/
@@ -5620,6 +5621,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // after spell load, learn rewarded spell if need also
     _LoadQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS));
     _LoadQuestStatusRewarded(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS_REW));
+    SwapWorldTierQuests(GetWorldTier(), true);
     _LoadDailyQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_DAILY_QUEST_STATUS));
     _LoadWeeklyQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_WEEKLY_QUEST_STATUS));
     _LoadSeasonalQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SEASONAL_QUEST_STATUS));
@@ -7746,13 +7748,17 @@ void Player::_SaveQuestStatus(CharacterDatabaseTransaction trans)
 
     for (saveItr = m_QuestStatusSave.begin(); saveItr != m_QuestStatusSave.end(); ++saveItr)
     {
+        // the quests of a raised zone have rows of their own per tier
+        bool const ofTier = _questTier && sWorldTierMgr->IsTierQuest(saveItr->first);
         if (saveItr->second)
         {
             statusItr = m_QuestStatus.find(saveItr->first);
             if (statusItr != m_QuestStatus.end() && (keepAbandoned || statusItr->second.Status != QUEST_STATUS_NONE))
             {
                 uint8 index = 0;
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_CHAR_QUESTSTATUS);
+                stmt = CharacterDatabase.GetPreparedStatement(ofTier ? CHAR_REP_CHAR_QUESTSTATUS_TIER : CHAR_REP_CHAR_QUESTSTATUS);
+                if (ofTier)
+                    stmt->SetData(index++, _questTier);
 
                 stmt->SetData(index++, GetGUID().GetRawValue());
                 stmt->SetData(index++, statusItr->first);
@@ -7772,9 +7778,11 @@ void Player::_SaveQuestStatus(CharacterDatabaseTransaction trans)
         }
         else
         {
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_BY_QUEST);
+            stmt = CharacterDatabase.GetPreparedStatement(ofTier ? CHAR_DEL_CHAR_QUESTSTATUS_TIER_BY_QUEST : CHAR_DEL_CHAR_QUESTSTATUS_BY_QUEST);
             stmt->SetData(0, GetGUID().GetRawValue());
             stmt->SetData(1, saveItr->first);
+            if (ofTier)
+                stmt->SetData(2, _questTier);
             trans->Append(stmt);
         }
     }
@@ -7783,13 +7791,16 @@ void Player::_SaveQuestStatus(CharacterDatabaseTransaction trans)
 
     for (saveItr = m_RewardedQuestsSave.begin(); saveItr != m_RewardedQuestsSave.end(); ++saveItr)
     {
+        bool const ofTier = _questTier && sWorldTierMgr->IsTierQuest(saveItr->first);
         if (saveItr->second)
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_CHAR_QUESTSTATUS_REWARDED);
+            stmt = CharacterDatabase.GetPreparedStatement(ofTier ? CHAR_INS_CHAR_QUESTSTATUS_REWARDED_TIER : CHAR_INS_CHAR_QUESTSTATUS_REWARDED);
         else // xinef: what the is this? quest can be removed by spelleffect if (!keepAbandoned)
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED_BY_QUEST);
+            stmt = CharacterDatabase.GetPreparedStatement(ofTier ? CHAR_DEL_CHAR_QUESTSTATUS_REWARDED_TIER_BY_QUEST : CHAR_DEL_CHAR_QUESTSTATUS_REWARDED_BY_QUEST);
 
         stmt->SetData(0, GetGUID().GetRawValue());
         stmt->SetData(1, saveItr->first);
+        if (ofTier)
+            stmt->SetData(2, _questTier);
         trans->Append(stmt);
     }
 

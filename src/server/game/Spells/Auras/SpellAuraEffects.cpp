@@ -45,6 +45,7 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include "WorldTierMgr.h"
 
 class Aura;
 //
@@ -6562,6 +6563,9 @@ void AuraEffect::HandlePeriodicDamageAurasTick(Unit* target, Unit* caster) const
     }
 
     // Script Hook For HandlePeriodicDamageAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
+    if (caster && caster->IsCreature() && GetAuraType() != SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage);
+
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, damage, GetSpellInfo());
 
     if (target->GetAI())
@@ -6683,6 +6687,9 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster) c
     uint32 damage = std::max(GetAmount(), 0);
 
     // Script Hook For HandlePeriodicHealthLeechAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
+    if (caster && caster->IsCreature())
+        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage);
+
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, damage, GetSpellInfo());
 
     if (target->GetAI())
@@ -6894,6 +6901,9 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     uint32 heal = uint32(damage);
 
     // Script Hook For HandlePeriodicDamageAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
+    if (GetAuraType() != SPELL_AURA_OBS_MOD_HEALTH)
+        heal = sWorldTierMgr->RaiseHeal(caster, GetSpellInfo(), heal);
+
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, heal, GetSpellInfo());
     sScriptMgr->ModifyHealReceived(target, caster, heal, GetSpellInfo());
 

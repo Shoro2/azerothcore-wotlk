@@ -1123,6 +1123,10 @@ public:
     void SetWorldTier(uint8 tier);
     // Changes the tier and, on an open-world map, moves the character to the same spot in the other copy.
     bool SwitchWorldTier(uint8 tier);
+    // The same for a player who asks for it: only at rest, in a town or an inn. Tells what is in the way.
+    bool RequestWorldTier(uint8 tier);
+    // How many quests the log would hold in that tier
+    uint32 GetWorldTierQuestSlots(uint8 tier);
 
     void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false, Optional<uint8> worldTier = {});
     [[nodiscard]] bool IsSummonAsSpectator() const;
@@ -3102,6 +3106,19 @@ protected:
     float  m_summon_z;
     bool   m_summon_asSpectator;
     Optional<uint8> _summonWorldTier;
+
+    // The quest progress of the tiers this character is not in (PlayerWorldTier.cpp)
+    struct WorldTierQuests
+    {
+        QuestStatusMap Status;
+        RewardedQuestSet Rewarded;
+        bool Loaded = false;
+    };
+    std::array<WorldTierQuests, MAX_WORLD_TIER> _worldTierQuests;
+    uint8 _questTier = WORLD_TIER_NORMAL;
+
+    void LoadWorldTierQuests(uint8 tier);
+    void SwapWorldTierQuests(uint8 tier, bool login);
 
     DeclinedName* m_declinedname;
     Runes* m_runes;

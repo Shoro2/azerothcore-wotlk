@@ -1736,7 +1736,7 @@ bool Player::RequestWorldTier(uint8 tier)
         problem = "The heroic world is for characters of level 80.";
     else if (IsInCombat())
         problem = "You cannot change the world while in combat.";
-    else if (!HasRestFlag(REST_FLAG_IN_CITY) && !HasRestFlag(REST_FLAG_IN_TAVERN))
+    else if (!WorldTierMgr::IsInTown(this))
         problem = "You can change the world only in a town or an inn.";
     else if (GetWorldTierQuestSlots(tier) > MAX_QUEST_LOG_SIZE)
         problem = "Your quest log has no room for the quests you have in the other world.";
@@ -12335,6 +12335,11 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
     SendInitialSpells();
     SendUnlearnSpells();
+
+    // Before the quest log itself, which comes with the player's own object
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(GetQuestSlotQuestId(slot)))
+            sWorldTierMgr->SendQuestInfo(this, quest);
 
     SendInitialActionButtons();
     m_reputationMgr->SendInitialReputations();

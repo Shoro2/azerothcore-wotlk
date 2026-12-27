@@ -16,9 +16,14 @@
  */
 
 #include "WorldTierMgr.h"
+#include "CellImpl.h"
 #include "Config.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "GossipDef.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "LocalLevelScaling.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "Map.h"
@@ -411,4 +416,35 @@ uint32 WorldTierMgr::GetQuestRewardItem(Player const* player, Quest const* quest
     // The person who takes the quest back may live on another map than the quest
     WorldTierItem const* own = GetItem({ player->GetMapId(), player->GetWorldTier() }, itemId);
     return own ? own->Copy : itemId;
+}
+
+int32 WorldTierMgr::GetShownQuestLevel(Player const* player, Quest const* quest) const
+{
+    if (LocalLevelScaling::QuestEnabled.load(std::memory_order_relaxed) || (player->GetWorldTier() && IsTierQuest(quest->GetQuestId())))
+        return player->GetQuestLevel(quest);
+
+    return quest->GetQuestLevel();
+}
+
+void WorldTierMgr::SendQuestInfo(Player const* player, Quest const* quest) const
+{
+    if (IsTierQuest(quest->GetQuestId()))
+        player->PlayerTalkClass->SendQuestQueryResponse(quest);
+}
+
+bool WorldTierMgr::IsInTown(Player const* player)
+{
+    if (player->HasRestFlag(REST_FLAG_IN_CITY) || player->HasRestFlag(REST_FLAG_IN_TAVERN) || player->HasRestFlag(REST_FLAG_IN_FACTION_AREA))
+        return true;
+
+    // Resting is not enough: a city inside a larger zone (Azealia) gives no rest, and the inns there have no trigger
+    if (AreaTableEntry const* area = sAreaTableStore.LookupEntry(player->GetAreaId()); area && area->flags & (AREA_FLAG_CAPITAL | AREA_FLAG_TOWN))
+        return true;
+
+    constexpr float INN_RANGE = 30.0f;
+    Creature* innkeeper = nullptr;
+    auto check = [player](Creature* creature) { return creature->IsAlive() && creature->IsInnkeeper() && player->IsWithinDistInMap(creature, INN_RANGE); };
+    Acore::CreatureSearcher<decltype(check)> searcher(player, innkeeper, check);
+    Cell::VisitObjects(player, searcher, INN_RANGE);
+    return innkeeper != nullptr;
 }

@@ -17,7 +17,6 @@
 
 #include "GossipDef.h"
 #include "Formulas.h"
-#include "LocalLevelScaling.h"
 #include "Object.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -227,8 +226,7 @@ void PlayerMenu::SendGossipMenu(uint32 titleTextId, ObjectGuid objectGUID)
         {
             data << uint32(questID);
             data << uint32(item.QuestIcon);
-            data << int32(LocalLevelScaling::QuestEnabled.load(std::memory_order_relaxed) ?
-                _session->GetPlayer()->GetQuestLevel(quest) : quest->GetQuestLevel());
+            data << int32(sWorldTierMgr->GetShownQuestLevel(_session->GetPlayer(), quest));
             data << uint32(quest->GetFlags()); // 3.3.3 quest flags
             data << uint8(quest->IsRepeatable() && !quest->IsDailyOrWeekly() && !quest->IsMonthly()); // 3.3.3 icon changes: blue question mark or yellow exclamation mark
             std::string title = quest->GetTitle();
@@ -370,8 +368,7 @@ void PlayerMenu::SendQuestGiverQuestList(QEmote const& eEmote, std::string const
 
             data << uint32(questID);
             data << uint32(questMenuItem.QuestIcon);
-            data << int32(LocalLevelScaling::QuestEnabled.load(std::memory_order_relaxed) ?
-                _session->GetPlayer()->GetQuestLevel(quest) : quest->GetQuestLevel());
+            data << int32(sWorldTierMgr->GetShownQuestLevel(_session->GetPlayer(), quest));
             data << uint32(quest->GetFlags());                                                        // 3.3.3 quest flags
             data << uint8(quest->IsRepeatable() && !quest->IsDailyOrWeekly() && !quest->IsMonthly()); // 3.3.3 changes icon: blue question or yellow exclamation
             data << title;
@@ -543,8 +540,7 @@ void PlayerMenu::SendQuestQueryResponse(Quest const* quest) const
 
     data << uint32(quest->GetQuestId());                    // quest id
     data << uint32(quest->GetQuestMethod());                // Accepted values: 0, 1 or 2. 0 == IsAutoComplete() (skip objectives/details)
-    data << uint32(LocalLevelScaling::QuestEnabled.load(std::memory_order_relaxed) ? // per-player level only while local quest scaling is on (the client caches this answer)
-        _session->GetPlayer()->GetQuestLevel(quest) : quest->GetQuestLevel()); // may be -1, static data, in other cases must be used dynamic level: Player::GetQuestLevel (0 is not known, but assuming this is no longer valid for quest intended for client)
+    data << uint32(sWorldTierMgr->GetShownQuestLevel(_session->GetPlayer(), quest)); // the client caches this answer, see WorldTierMgr::SendQuestInfo; may be -1, static data, in other cases must be used dynamic level: Player::GetQuestLevel (0 is not known, but assuming this is no longer valid for quest intended for client)
     data << uint32(quest->GetMinLevel());                   // min level
     data << uint32(quest->GetZoneOrSort());                 // zone or sort to display in quest log
 
@@ -600,12 +596,12 @@ void PlayerMenu::SendQuestQueryResponse(Quest const* quest) const
     {
         for (uint8 i = 0; i < QUEST_REWARDS_COUNT; ++i)
         {
-            data << uint32(quest->RewardItemId[i]);
+            data << uint32(sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardItemId[i]));
             data << uint32(quest->RewardItemIdCount[i]);
         }
         for (uint8 i = 0; i < QUEST_REWARD_CHOICES_COUNT; ++i)
         {
-            data << uint32(quest->RewardChoiceItemId[i]);
+            data << uint32(sWorldTierMgr->GetQuestRewardItem(_session->GetPlayer(), quest, quest->RewardChoiceItemId[i]));
             data << uint32(quest->RewardChoiceItemCount[i]);
         }
     }

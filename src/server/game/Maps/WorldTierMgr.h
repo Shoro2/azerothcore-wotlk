@@ -109,6 +109,15 @@ public:
     // Money a quest pays at the maximum level instead of experience; a raised quest pays at least WorldTier.QuestMoney
     [[nodiscard]] uint32 GetQuestMoneyMaxLevel(Player const* player, Quest const* quest) const;
 
+    // The level the client is told: that of the quest itself unless something raises or scales it
+    [[nodiscard]] int32 GetShownQuestLevel(Player const* player, Quest const* quest) const;
+    // The client asks for a quest once and keeps the answer on disk, but level and reward differ
+    // between the tiers. So it hears them again whenever a quest of a raised zone gets into the log.
+    void SendQuestInfo(Player const* player, Quest const* quest) const;
+
+    // Where a player may ask for the other tier
+    [[nodiscard]] static bool IsInTown(Player const* player);
+
     // A quest of a raised zone: every tier has its own progress of it
     [[nodiscard]] bool IsTierQuest(uint32 questId) const { return _quests.contains(questId); }
     [[nodiscard]] std::unordered_set<uint32> const& GetTierQuests() const { return _quests; }

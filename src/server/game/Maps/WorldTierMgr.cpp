@@ -114,14 +114,14 @@ void WorldTierMgr::LoadFromDB()
 
     auto loadStrength = [](char const* table, char const* key, auto& rows)
     {
-        if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `{}`, `Level`, `Health`, `Damage`, `Spell`, `Currency`, `Immunities` FROM `{}`", key, table))
+        if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `{}`, `Level`, `Health`, `Damage`, `Spell`, `Currency`, `Immunities`, `SpellShare` FROM `{}`", key, table))
         {
             do
             {
                 Field* fields = result->Fetch();
                 rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] =
                     { fields[3].Get<uint8>(), fields[4].Get<float>(), fields[5].Get<float>(), fields[6].Get<float>(),
-                        fields[7].Get<uint8>(), fields[8].Get<int32>() };
+                        fields[7].Get<uint8>(), fields[8].Get<int32>(), fields[9].Get<uint8>() };
             } while (result->NextRow());
         }
     };
@@ -253,6 +253,8 @@ WorldTierStrength WorldTierMgr::GetStrength(PlaceKey const& place, Creature cons
             strength.Currency = own->Currency;
         if (own->Immunities)
             strength.Immunities = own->Immunities;
+        if (own->SpellShare)
+            strength.SpellShare = own->SpellShare;
     }
     return strength;
 }
@@ -290,7 +292,8 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
     float const spell = Blend(zone->Spell, progress) * strength.Spell;
 
     float const originalHealth = std::max(1.0f, originalStats->BaseHealth[info->expansion] * info->ModHealth);
-    float const health = std::max(1.0f, stats->BaseHealth[EXPANSION_WRATH_OF_THE_LICH_KING] * info->ModHealth * Blend(zone->Health, progress) * strength.Health);
+    // more than an int32 holds and every sum in a fight goes wrong
+    float const health = std::clamp(stats->BaseHealth[EXPANSION_WRATH_OF_THE_LICH_KING] * info->ModHealth * Blend(zone->Health, progress) * strength.Health, 1.0f, 2000000000.0f);
     creature->SetCreateHealth(uint32(health));
     creature->SetMaxHealth(uint32(health));
     creature->SetHealth(uint32(health));
@@ -329,7 +332,7 @@ WorldTierCreatureData const* WorldTierMgr::GetCreatureData(Unit const* unit)
     return unit && unit->IsCreature() ? unit->CustomData.Get<WorldTierCreatureData>(CREATURE_DATA) : nullptr;
 }
 
-int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage) const
+int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage, bool tick /*= false*/) const
 {
     WorldTierCreatureData const* data = GetCreatureData(caster);
     PlaceKey place;
@@ -358,7 +361,16 @@ int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim,
             return victim ? int32(victim->CountPctFromMaxHealth(1) * own->Value) : damage;
         factor *= own->Value;
     }
-    return int32(std::min(double(damage) * factor, 2000000000.0));
+
+    double raised = std::min(double(damage) * factor, 2000000000.0);
+    if (victim && !own)                                     // what was never meant to kill at once does not do so here either
+        if (uint8 const share = GetStrength(place, caster).SpellShare)
+        {
+            // what strikes everybody around, or again and again, takes a third of that at a time
+            double const most = victim->GetMaxHealth() * share / (tick || spellInfo->IsAffectingArea() ? 300.0 : 100.0);
+            raised = std::min(raised, std::max(double(damage), most));
+        }
+    return int32(raised);
 }
 
 uint32 WorldTierMgr::RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const

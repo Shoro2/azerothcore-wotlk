@@ -6564,7 +6564,7 @@ void AuraEffect::HandlePeriodicDamageAurasTick(Unit* target, Unit* caster) const
 
     // Script Hook For HandlePeriodicDamageAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
     if (caster && caster->IsCreature() && GetAuraType() != SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
-        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage);
+        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage, true);
 
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, damage, GetSpellInfo());
 
@@ -6688,7 +6688,7 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster) c
 
     // Script Hook For HandlePeriodicHealthLeechAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
     if (caster && caster->IsCreature())
-        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage);
+        damage = sWorldTierMgr->RaiseSpellDamage(caster->ToCreature(), target, GetSpellInfo(), damage, true);
 
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, damage, GetSpellInfo());
 

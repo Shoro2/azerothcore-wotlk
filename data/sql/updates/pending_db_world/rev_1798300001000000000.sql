@@ -38,6 +38,7 @@ CREATE TABLE `world_tier_rank` (
     `Spell` FLOAT NOT NULL DEFAULT 1,
     `Currency` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'how much of the currency the corpse holds',
     `Immunities` INT NOT NULL DEFAULT 0 COMMENT 'creature_immunities.ID in place of its own',
+    `SpellShare` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'the most one hit of a raised spell takes, in percent of the health of its victim; 0 = no limit',
     PRIMARY KEY (`MapId`, `Difficulty`, `Rank`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -52,6 +53,7 @@ CREATE TABLE `world_tier_creature` (
     `Spell` FLOAT NOT NULL DEFAULT 1,
     `Currency` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'how much of the currency the corpse holds',
     `Immunities` INT NOT NULL DEFAULT 0 COMMENT 'creature_immunities.ID in place of its own',
+    `SpellShare` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'the most one hit of a raised spell takes, in percent of the health of its victim; 0 = no limit',
     `Comment` VARCHAR(255) DEFAULT NULL,
     PRIMARY KEY (`MapId`, `Difficulty`, `Entry`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

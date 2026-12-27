@@ -56,6 +56,7 @@ struct WorldTierStrength
     float Spell = 1.0f;
     uint8 Currency = 0;     // how much of the currency its corpse holds, on top of its loot
     int32 Immunities = 0;   // creature_immunities.ID in place of its own, 0 = its own
+    uint8 SpellShare = 0;   // the most one hit of a raised spell takes, in percent of the victim's health (a third for areas and ticks), 0 = no limit
 };
 
 struct WorldTierItem
@@ -99,7 +100,7 @@ public:
     [[nodiscard]] int32 GetImmunities(Creature const* creature) const;
     [[nodiscard]] static WorldTierCreatureData const* GetCreatureData(Unit const* unit);
 
-    [[nodiscard]] int32 RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage) const;
+    [[nodiscard]] int32 RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage, bool tick = false) const;
     [[nodiscard]] uint32 RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const;
 
     // Swaps the original pieces for their raised copies; a corpse (source) adds the currency of its rank

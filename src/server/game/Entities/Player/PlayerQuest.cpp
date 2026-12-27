@@ -2478,7 +2478,10 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP)
 {
     uint32 questid = quest->GetQuestId();
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTGIVER_QUEST_COMPLETE quest = {}", questid);
-    sGameEventMgr->HandleQuestComplete(questid);
+    // what the whole server works for moves on in the normal world only
+    if (!GetWorldTier())
+        sGameEventMgr->HandleQuestComplete(questid);
+
     WorldPackets::Quest::QuestGiverQuestComplete questGiverQuestComplete;
     questGiverQuestComplete.QuestId = questid;
     uint32 rewardMoney = quest->GetRewOrReqMoney(GetLevel());

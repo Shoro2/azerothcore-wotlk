@@ -2752,7 +2752,12 @@ bool Creature::CanCreatureAttack(Unit const* victim, bool skipDistCheck) const
     float x, y, z;
     x = y = z = 0.0f;
     MovementGenerator* idleSlot = GetMotionMaster()->GetMotionSlot(MOTION_SLOT_IDLE);
-    if (idleSlot && idleSlot->GetResetPosition(x, y, z))
+
+    // A patrol resets to the next point of its path, which may lie farther
+    // ahead than the leash is long. It counts from where the fight began:
+    // the home position follows the patrol and stays there (AtEngage).
+    bool const patrols = idleSlot && idleSlot->GetMovementGeneratorType() == WAYPOINT_MOTION_TYPE;
+    if (idleSlot && !patrols && idleSlot->GetResetPosition(x, y, z))
         return IsInDist2d(x, y, dist);
     else
         return IsInDist2d(&m_homePosition, dist);

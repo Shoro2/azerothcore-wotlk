@@ -700,7 +700,7 @@ bool Creature::UpdateEntry(uint32 Entry, CreatureData const* data, bool changele
         SetControlled(true, UNIT_STATE_ROOT);
     UpdateMovementFlags();
 
-    LoadTemplateImmunities(cInfo->CreatureImmunitiesId);
+    LoadTemplateImmunities(sWorldTierMgr->GetImmunities(this));
 
     if (updateAI)
     {

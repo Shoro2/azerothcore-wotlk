@@ -99,13 +99,14 @@ void WorldTierMgr::LoadFromDB()
 
     auto loadStrength = [](char const* table, char const* key, auto& rows)
     {
-        if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `{}`, `Level`, `Health`, `Damage`, `Spell` FROM `{}`", key, table))
+        if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `{}`, `Level`, `Health`, `Damage`, `Spell`, `Currency`, `Immunities` FROM `{}`", key, table))
         {
             do
             {
                 Field* fields = result->Fetch();
                 rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] =
-                    { fields[3].Get<uint8>(), fields[4].Get<float>(), fields[5].Get<float>(), fields[6].Get<float>() };
+                    { fields[3].Get<uint8>(), fields[4].Get<float>(), fields[5].Get<float>(), fields[6].Get<float>(),
+                        fields[7].Get<uint8>(), fields[8].Get<int32>() };
             } while (result->NextRow());
         }
     };
@@ -217,6 +218,10 @@ WorldTierStrength WorldTierMgr::GetStrength(PlaceKey const& place, Creature cons
         strength.Health *= own->Health;
         strength.Damage *= own->Damage;
         strength.Spell *= own->Spell;
+        if (own->Currency)
+            strength.Currency = own->Currency;
+        if (own->Immunities)
+            strength.Immunities = own->Immunities;
     }
     return strength;
 }
@@ -279,6 +284,16 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
     data->ScaledHealFactor = data->HealFactor * std::max(0.1f, originalStats->BaseDamage[info->expansion]) / std::max(0.1f, stats->BaseDamage[info->expansion]);
 }
 
+int32 WorldTierMgr::GetImmunities(Creature const* creature) const
+{
+    PlaceKey place;
+    if (GetCreatureData(creature) && GetPlace(creature->FindMap(), place))
+        if (int32 const own = GetStrength(place, creature).Immunities)
+            return own;
+
+    return creature->GetCreatureTemplate()->CreatureImmunitiesId;
+}
+
 WorldTierCreatureData const* WorldTierMgr::GetCreatureData(Unit const* unit)
 {
     return unit && unit->IsCreature() ? unit->CustomData.Get<WorldTierCreatureData>(CREATURE_DATA) : nullptr;
@@ -331,7 +346,7 @@ WorldTierItem const* WorldTierMgr::GetItem(PlaceKey const& place, uint32 itemId)
     return FindRow(_items, place.first, place.second, itemId);
 }
 
-void WorldTierMgr::RaiseLoot(Loot& loot, Player const* owner) const
+void WorldTierMgr::RaiseLoot(Loot& loot, Player const* owner, WorldObject const* source) const
 {
     PlaceKey place;
     if (_items.empty() || !owner || !GetPlace(owner->FindMap(), place) || !GetZone(place, owner->GetZoneId()))
@@ -363,6 +378,11 @@ void WorldTierMgr::RaiseLoot(Loot& loot, Player const* owner) const
 
     for (LootItem& item : loot.items)
         raise(item);
+
+    if (Creature const* creature = _currency && source ? source->ToCreature() : nullptr)
+        if (GetCreatureData(creature))
+            if (uint8 const count = GetStrength(place, creature).Currency)
+                loot.AddItem(LootStoreItem(_currency, 0, 100.0f, false, LOOT_MODE_DEFAULT, 0, count, count));
 }
 
 uint32 WorldTierMgr::RaiseMoney(Creature const* creature, uint32 gold) const

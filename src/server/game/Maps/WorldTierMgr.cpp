@@ -390,7 +390,12 @@ uint32 WorldTierMgr::RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, u
     if (!data || !spellInfo || spellInfo->HasEffect(SPELL_EFFECT_HEAL_PCT) || spellInfo->HasEffect(SPELL_EFFECT_HEAL_MAX_HEALTH))
         return heal;
 
-    float const factor = spellInfo->HasAttribute(SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL) ? std::max(1.0f, data->ScaledHealFactor) : data->HealFactor;
+    bool const scaled = spellInfo->HasAttribute(SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL);
+    float factor = scaled ? std::max(1.0f, data->ScaledHealFactor) : data->HealFactor;
+    // What a creature drains comes from damage that is raised already: only the rest is missing, or a single tick heals it completely.
+    if (spellInfo->HasAura(SPELL_AURA_PERIODIC_LEECH) || spellInfo->HasEffect(SPELL_EFFECT_HEALTH_LEECH))
+        factor = std::max(1.0f, factor / std::max(1.0f, scaled ? data->ScaledSpellFactor : data->SpellFactor));
+
     return uint32(std::min(double(heal) * factor, 2000000000.0));
 }
 

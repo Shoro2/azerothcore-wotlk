@@ -455,6 +455,8 @@ int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim,
             return damage;
         if (own->Mode == WORLD_TIER_SPELL_HEALTH_SHARE)
             return victim ? int32(victim->CountPctFromMaxHealth(1) * own->Value) : damage;
+        if (own->Mode == WORLD_TIER_SPELL_SHARED)
+            return victim ? int32(std::min(victim->GetMaxHealth() * 0.01 * own->Value * damage / 10000.0, 2000000000.0)) : damage;
         factor *= own->Value;
     }
 

@@ -31,6 +31,7 @@ class Map;
 class Player;
 class Quest;
 class SpellInfo;
+class WorldObject;
 class Unit;
 struct Loot;
 
@@ -70,7 +71,8 @@ enum WorldTierSpellMode : uint8
 {
     WORLD_TIER_SPELL_FACTOR       = 0,  // times Value, on top of the creature's factor
     WORLD_TIER_SPELL_HEALTH_SHARE = 1,  // Value percent of the victim's maximum health
-    WORLD_TIER_SPELL_AS_IS        = 2   // untouched
+    WORLD_TIER_SPELL_AS_IS        = 2,  // untouched
+    WORLD_TIER_SPELL_SHARED       = 3   // Value percent of the victim's maximum health for the whole blow: a script splits it and casts each part, in ten thousandths, as the spell's amount
 };
 
 struct WorldTierSpell

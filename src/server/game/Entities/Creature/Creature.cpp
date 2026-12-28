@@ -2752,10 +2752,10 @@ bool Creature::CanCreatureAttack(Unit const* victim, bool skipDistCheck) const
     if (!dist)
         return true;
 
-    // A raised world boss is fought for minutes and leaves the common leash by
-    // its own abilities (Doomwalker's Overrun carries it 30 yards)
+    // A raised world boss is fought for minutes and its own abilities carry the
+    // fight away: Doomwalker's Overrun by 30 yards, Taerar's fear by over 100
     if (isWorldBoss() && GetMap()->GetWorldTier())
-        dist = std::max(dist, 60.0f);
+        dist = std::max(dist, 200.0f);
 
     float x, y, z;
     x = y = z = 0.0f;

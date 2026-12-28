@@ -22,7 +22,14 @@
 #include "Player.h"
 #include "ScriptedGossip.h"
 
+enum WorldTierGossip
+{
+    // Answered by the token shop's Lua (TokenShop_Server.lua, GOSSIP_SHOP), which opens its window
+    ACTION_SHOP = GOSSIP_ACTION_INFO_DEF + 10
+};
+
 // Somebody in a town who takes players to the other copy of the open world
+// and sells for the Shards of the Heroic World
 class npc_world_tier : public CreatureScript
 {
 public:
@@ -38,6 +45,7 @@ public:
             uint8 const other = player->GetWorldTier() ? WORLD_TIER_NORMAL : WORLD_TIER_HEROIC;
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, other ? "Show me the world as it is for heroes." : "Take me back to the world I know.",
                 GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + other);
+            AddGossipItemFor(player, GOSSIP_ICON_VENDOR, "What are the Shards of the Heroic World good for?", GOSSIP_SENDER_MAIN, ACTION_SHOP);
         }
 
         SendGossipMenuFor(player, player->GetGossipTextId(creature), creature->GetGUID());

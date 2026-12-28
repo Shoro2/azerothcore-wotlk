@@ -218,10 +218,18 @@ bool WorldTierMgr::IsRaisable(Creature const* creature)
         || info->HasFlagsExtra(CREATURE_FLAG_EXTRA_TRIGGER))
         return false;
 
-    // What a player calls keeps the strength the player gives it
+    // What a player calls keeps the strength the player gives it, also what a
+    // totem or a pet of the player calls
     if (creature->IsSummon())
-        if (creature->ToTempSummon()->GetSummonerGUID().IsPlayer())
+    {
+        TempSummon const* summon = creature->ToTempSummon();
+        if (summon->GetSummonerGUID().IsPlayer())
             return false;
+
+        if (Unit* summoner = summon->GetSummonerUnit())
+            if (summoner->GetCharmerOrOwnerPlayerOrPlayerItself())
+                return false;
+    }
 
     return true;
 }

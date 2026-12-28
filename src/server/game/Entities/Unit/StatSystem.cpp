@@ -25,6 +25,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "Unit.h"
+#include "WorldTierMgr.h"
 
 inline bool _ModifyUInt32(bool apply, uint32& baseValue, int32& amount)
 {
@@ -1482,6 +1483,9 @@ void Guardian::UpdateAttackPowerAndDamage(bool ranged)
     if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
         (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
         return Creature::UpdateAttackPowerAndDamage(ranged);
+    // The helper of a raised creature strikes like a creature, not like a pet
+    if (WorldTierMgr::GetCreatureData(this))
+        return Creature::UpdateAttackPowerAndDamage(ranged);
     if (ranged)
         return;
 
@@ -1517,6 +1521,8 @@ void Guardian::UpdateDamagePhysical(WeaponAttackType attType)
 {
     if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
         (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+        return Creature::UpdateDamagePhysical(attType);
+    if (WorldTierMgr::GetCreatureData(this))
         return Creature::UpdateDamagePhysical(attType);
     if (attType > BASE_ATTACK)
         return;

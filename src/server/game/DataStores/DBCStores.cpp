@@ -816,6 +816,14 @@ MapDifficulty const* GetDownscaledMapDifficultyData(uint32 mapId, Difficulty& di
     uint32 tmpDiff = difficulty;
 
     MapDifficulty const* mapDiff = GetMapDifficultyData(mapId, Difficulty(tmpDiff));
+    // a raid with one heroic version for every size: whoever asks for the 25 player one means it
+    if (!mapDiff && tmpDiff == RAID_DIFFICULTY_25MAN_HEROIC && !GetMapDifficultyData(mapId, RAID_DIFFICULTY_25MAN_NORMAL))
+    {
+        mapDiff = GetMapDifficultyData(mapId, RAID_DIFFICULTY_10MAN_HEROIC);
+        if (mapDiff)
+            tmpDiff = RAID_DIFFICULTY_10MAN_HEROIC;
+    }
+
     if (!mapDiff)
     {
         if (tmpDiff > RAID_DIFFICULTY_25MAN_NORMAL) // heroic, downscale to normal

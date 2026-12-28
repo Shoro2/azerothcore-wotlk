@@ -46,6 +46,7 @@ struct WorldTierZone
     float Damage[2];
     float Spell[2];
     bool Quests;            // its quests have a progress of their own
+    uint8 RaidSize;         // the players its health is made for: it grows with every one above that, and so does the loot; 0 = always the same
 };
 
 struct WorldTierStrength
@@ -85,6 +86,7 @@ struct WorldTierCreatureData : public DataMap::Base
     float ScaledSpellFactor = 1.0f; // spells the core already lifts by level
     float HealFactor = 1.0f;
     float ScaledHealFactor = 1.0f;
+    uint32 Players = 0;             // the raid its health is made for
 };
 
 class WorldTierMgr
@@ -97,6 +99,8 @@ public:
     // Creature::SelectLevel: the level of a raised creature, then its stats
     [[nodiscard]] uint8 RaiseLevel(Creature* creature, uint8 level) const;
     void RaiseStats(Creature* creature) const;
+    // InstanceMap::Update: a bigger or smaller raid finds enemies of its size, whoever fights keeps his health
+    void ResizeRaid(Map* map, uint32 diff) const;
     [[nodiscard]] int32 GetImmunities(Creature const* creature) const;
     [[nodiscard]] static WorldTierCreatureData const* GetCreatureData(Unit const* unit);
 
@@ -132,6 +136,8 @@ private:
     [[nodiscard]] static bool GetPlace(Map const* map, PlaceKey& place);
     [[nodiscard]] static bool IsRaisable(Creature const* creature);
     [[nodiscard]] WorldTierZone const* GetZone(PlaceKey const& place, uint32 zoneId) const;
+    // The players a raid counts for: the living and the dead without game masters, at least RaidSize; 0 where nothing grows
+    [[nodiscard]] static uint32 GetPlayers(Map const* map, WorldTierZone const& zone);
     // How far into its zone a creature stands, 0 to 1
     [[nodiscard]] float GetProgress(PlaceKey const& place, WorldTierZone const& zone, Creature const* creature, uint8 originalLevel) const;
     [[nodiscard]] WorldTierStrength GetStrength(PlaceKey const& place, Creature const* creature) const;

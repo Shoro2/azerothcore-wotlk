@@ -41,6 +41,44 @@ namespace
     constexpr uint32 ANY_MAP = 65535;
 
     constexpr char const* CREATURE_DATA = "WorldTier";
+    constexpr char const* RAID_DATA = "WorldTierRaid";
+
+    constexpr uint32 RESIZE_INTERVAL = 2 * IN_MILLISECONDS;
+    constexpr uint32 PLAYERS_PER_LOOT_MODE = 5;
+
+    struct WorldTierRaidData : public DataMap::Base
+    {
+        uint32 Timer = 0;
+    };
+
+    // Gives the raised creatures of a raid the health for that many players
+    class RaidSizeWorker
+    {
+    public:
+        RaidSizeWorker(WorldTierMgr const& mgr, uint32 players) : _mgr(mgr), _players(players) { }
+
+        void Visit(std::unordered_map<ObjectGuid, Creature*>& creatures)
+        {
+            for (auto const& [guid, creature] : creatures)
+            {
+                WorldTierCreatureData const* data = WorldTierMgr::GetCreatureData(creature);
+                if (!data || data->Players == _players || !creature->IsAlive() || creature->IsInCombat())
+                    continue;
+
+                float const pct = creature->GetHealthPct();
+                _mgr.RaiseStats(creature);
+                creature->UpdateMaxHealth();
+                creature->SetHealth(std::max(1u, uint32(creature->GetMaxHealth() * pct / 100.0f)));
+            }
+        }
+
+        template<class T>
+        void Visit(std::unordered_map<ObjectGuid, T*>&) { }
+
+    private:
+        WorldTierMgr const& _mgr;
+        uint32 _players;
+    };
 
     // What a creature hits for with one swing before its own modifiers
     float GetSwing(CreatureBaseStats const* stats, uint8 expansion)
@@ -85,7 +123,7 @@ void WorldTierMgr::LoadFromDB()
     _creatureMoney = sConfigMgr->GetOption<uint32>("WorldTier.CreatureMoney", 4000);
 
     if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `ZoneId`, `LevelMin`, `LevelMax`, `HealthStart`, `HealthEnd`, `DamageStart`, "
-        "`DamageEnd`, `SpellStart`, `SpellEnd`, `Quests` FROM `world_tier_zone`"))
+        "`DamageEnd`, `SpellStart`, `SpellEnd`, `Quests`, `RaidSize` FROM `world_tier_zone`"))
     {
         do
         {
@@ -100,6 +138,7 @@ void WorldTierMgr::LoadFromDB()
                 zone.Spell[i] = std::max(fields[9 + i].Get<float>(), 0.01f);
             }
             zone.Quests = fields[11].Get<bool>();
+            zone.RaidSize = fields[12].Get<uint8>();
             _zones[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = zone;
         } while (result->NextRow());
     }
@@ -222,6 +261,11 @@ WorldTierZone const* WorldTierMgr::GetZone(PlaceKey const& place, uint32 zoneId)
     return itr != _zones.end() ? &itr->second : nullptr;
 }
 
+uint32 WorldTierMgr::GetPlayers(Map const* map, WorldTierZone const& zone)
+{
+    return zone.RaidSize ? std::max<uint32>(zone.RaidSize, map->GetPlayersCountExceptGMs()) : 0;
+}
+
 bool WorldTierMgr::IsRaisable(Creature const* creature)
 {
     CreatureTemplate const* info = creature->GetCreatureTemplate();
@@ -310,9 +354,21 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
     float const damage = Blend(zone->Damage, progress) * strength.Damage;
     float const spell = Blend(zone->Spell, progress) * strength.Spell;
 
+    // Loot modes: 2 for the smallest raid, one more for every five players above it
+    data->Players = GetPlayers(creature->FindMap(), *zone);
+    float size = 1.0f;
+    if (data->Players)
+    {
+        size = float(data->Players) / float(zone->RaidSize);
+        uint16 modes = LOOT_MODE_DEFAULT;
+        for (uint32 players = zone->RaidSize, mode = LOOT_MODE_HARD_MODE_1; players <= data->Players && mode <= LOOT_MODE_HARD_MODE_4; players += PLAYERS_PER_LOOT_MODE, mode <<= 1)
+            modes |= mode;
+        creature->SetLootMode(modes);
+    }
+
     float const originalHealth = std::max(1.0f, originalStats->BaseHealth[info->expansion] * info->ModHealth);
     // more than an int32 holds and every sum in a fight goes wrong
-    float const health = std::clamp(stats->BaseHealth[EXPANSION_WRATH_OF_THE_LICH_KING] * info->ModHealth * Blend(zone->Health, progress) * strength.Health, 1.0f, 2000000000.0f);
+    float const health = std::clamp(stats->BaseHealth[EXPANSION_WRATH_OF_THE_LICH_KING] * info->ModHealth * Blend(zone->Health, progress) * strength.Health * size, 1.0f, 2000000000.0f);
     creature->SetCreateHealth(uint32(health));
     creature->SetMaxHealth(uint32(health));
     creature->SetHealth(uint32(health));
@@ -334,6 +390,27 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
     data->ScaledSpellFactor = stats->BaseDamage[EXPANSION_WRATH_OF_THE_LICH_KING] / std::max(0.1f, stats->BaseDamage[info->expansion]) * spell;
     data->HealFactor = health / originalHealth;
     data->ScaledHealFactor = data->HealFactor * std::max(0.1f, originalStats->BaseDamage[info->expansion]) / std::max(0.1f, stats->BaseDamage[info->expansion]);
+}
+
+void WorldTierMgr::ResizeRaid(Map* map, uint32 diff) const
+{
+    PlaceKey place;
+    if (!GetPlace(map, place))
+        return;
+
+    WorldTierZone const* zone = GetZone(place, 0);
+    if (!zone || !zone->RaidSize)
+        return;
+
+    auto* raid = map->CustomData.GetDefault<WorldTierRaidData>(RAID_DATA);
+    raid->Timer += diff;
+    if (raid->Timer < RESIZE_INTERVAL)
+        return;
+    raid->Timer = 0;
+
+    RaidSizeWorker worker(*this, GetPlayers(map, *zone));
+    TypeContainerVisitor<RaidSizeWorker, MapStoredObjectTypesContainer> visitor(worker);
+    visitor.Visit(map->GetObjectsStore());
 }
 
 int32 WorldTierMgr::GetImmunities(Creature const* creature) const

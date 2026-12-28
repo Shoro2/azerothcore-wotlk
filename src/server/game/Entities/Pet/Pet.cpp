@@ -37,6 +37,7 @@
 #include "Util.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "WorldTierMgr.h"
 
 Pet::Pet(Player* owner, PetType type) : Guardian(nullptr, owner ? owner->GetGUID() : ObjectGuid::Empty),
     m_usedTalentCount(0),
@@ -1442,6 +1443,10 @@ bool Guardian::InitStatsForLevel(uint8 petlevel)
     }
 
     sScriptMgr->OnInitStatsForLevel(this, petlevel);
+
+    // The numbers above are those of the normal world, also for the helpers of
+    // a raised creature
+    sWorldTierMgr->RaiseStats(this);
 
     UpdateAllStats();
 

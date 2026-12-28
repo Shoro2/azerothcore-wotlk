@@ -406,6 +406,8 @@ public:
     time_t GetLastLeashExtensionTime() const;
     void UpdateLeashExtensionTime();
     uint8 GetLeashTimer() const;
+    // A world boss goes home at the leash even while he is hit, unless a script lets him follow like any other creature
+    void SetFollowsBeyondLeash(bool follows) { m_followsBeyondLeash = follows; }
 
     CreatureTextRepeatIds const& GetTextRepeatGroup(uint8 textGroup);
     void SetTextRepeatId(uint8 textGroup, uint8 id);
@@ -547,6 +549,7 @@ private:
     // Shared timer between mobs who assist another.
     // Damaging one extends leash range on all of them.
     mutable std::shared_ptr<time_t> m_lastLeashExtensionTime;
+    bool m_followsBeyondLeash = false;
 
     ObjectGuid m_cannotReachTarget;
 

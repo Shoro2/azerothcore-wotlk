@@ -1994,6 +1994,8 @@ public:
     uint32 GetArenaTeamIdInvited() { return m_ArenaTeamIdInvited; }
 
     [[nodiscard]] Difficulty GetDifficulty(bool isRaid) const { return isRaid ? m_raidDifficulty : m_dungeonDifficulty; }
+    // The version of an instance this player gets into: the setting at the portrait, or the raised one from the heroic world (PlayerWorldTier.cpp)
+    [[nodiscard]] Difficulty GetEntryDifficulty(MapEntry const* entry) const;
     [[nodiscard]] Difficulty GetDungeonDifficulty() const { return m_dungeonDifficulty; }
     [[nodiscard]] Difficulty GetRaidDifficulty() const { return m_raidDifficulty; }
     [[nodiscard]] Difficulty GetStoredRaidDifficulty() const { return m_raidMapDifficulty; } // only for use in difficulty packet after exiting to raid map

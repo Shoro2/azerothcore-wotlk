@@ -826,7 +826,7 @@ public:
                 }
 
                 // if the GM is bound to another instance, he will not be bound to another one
-                InstancePlayerBind* bind = sInstanceSaveMgr->PlayerGetBoundInstance(_player->GetGUID(), targetPlayer->GetMapId(), targetPlayer->GetDifficulty(map->IsRaid()));
+                InstancePlayerBind* bind = sInstanceSaveMgr->PlayerGetBoundInstance(_player->GetGUID(), targetPlayer->GetMapId(), map->GetDifficulty());
                 if (!bind)
                 {
                     if (InstanceSave* save = sInstanceSaveMgr->GetInstanceSave(target->GetConnectedPlayer()->GetInstanceId()))
@@ -841,8 +841,12 @@ public:
                 }
                 else
                 {
-                    _player->SetDungeonDifficulty(targetPlayer->GetDungeonDifficulty());
+                    _player->SetDungeonDifficulty(map->GetDifficulty());
                 }
+
+                // the target can be in the normal version of a dungeon the GM's world would lead past
+                if (_player->GetEntryDifficulty(map->GetEntry()) != map->GetDifficulty())
+                    _player->SetWorldTier(WORLD_TIER_NORMAL);
             }
 
             handler->PSendSysMessage(LANG_APPEARING_AT, nameLink);

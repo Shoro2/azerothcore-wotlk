@@ -19,11 +19,42 @@
 #include "CharacterCache.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "Group.h"
+#include "InstanceSaveMgr.h"
 #include "Mail.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "WorldTierMgr.h"
+
+/*********************************************************/
+/***           INSTANCES OF THE WORLD TIERS            ***/
+/*********************************************************/
+
+// From the heroic world the way into a raised instance leads into its raised version, whatever the setting at the
+// portrait says. In a group the leader's world counts for everybody, or the members would end up in two versions.
+Difficulty Player::GetEntryDifficulty(MapEntry const* entry) const
+{
+    Difficulty const chosen = GetDifficulty(entry->IsRaid());
+    Difficulty const raised = Difficulty(sWorldTierMgr->GetRaisedDifficulty(entry->MapID));
+    Group const* group = GetGroup();
+    if (!raised || chosen == raised || (group && group->isLFGGroup()))
+        return chosen;
+
+    uint8 tier = GetWorldTier();
+    if (group && group->GetLeaderGUID() != GetGUID())
+    {
+        ObjectGuid const leaderGuid = group->GetLeaderGUID();
+        if (Player const* leader = ObjectAccessor::FindConnectedPlayer(leaderGuid))
+            tier = leader->GetWorldTier();
+        else if (sInstanceSaveMgr->PlayerGetBoundInstance(leaderGuid, entry->MapID, raised)) // offline: where the group has been so far
+            tier = WORLD_TIER_HEROIC;
+        else if (sInstanceSaveMgr->PlayerGetBoundInstance(leaderGuid, entry->MapID, chosen))
+            tier = WORLD_TIER_NORMAL;
+    }
+    return tier != WORLD_TIER_NORMAL ? raised : chosen;
+}
 
 /*********************************************************/
 /***            QUESTS OF THE WORLD TIERS              ***/

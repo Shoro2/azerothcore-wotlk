@@ -116,6 +116,9 @@ public:
     // between the tiers. So it hears them again whenever a quest of a raised zone gets into the log.
     void SendQuestInfo(Player const* player, Quest const* quest) const;
 
+    // The difficulty of an instance that is a raised version of it, 0 = there is none
+    [[nodiscard]] uint8 GetRaisedDifficulty(uint32 mapId) const;
+
     // Where a player may ask for the other tier
     [[nodiscard]] static bool IsInTown(Player const* player);
 
@@ -142,6 +145,7 @@ private:
     std::map<std::tuple<uint32, uint8, uint32>, WorldTierItem> _items;
     std::map<std::tuple<uint32, uint8, uint32, uint32>, WorldTierSpell> _spells;
     std::unordered_set<uint32> _quests;
+    std::unordered_map<uint32, uint8> _raisedInstances;     // map, difficulty
     uint32 _currency = 0;
     uint32 _questMoney = 0;
     uint32 _creatureMoney = 0;

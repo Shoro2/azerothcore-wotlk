@@ -78,6 +78,7 @@ void WorldTierMgr::LoadFromDB()
     _creatures.clear();
     _items.clear();
     _spells.clear();
+    _raisedInstances.clear();
 
     _currency = sConfigMgr->GetOption<uint32>("WorldTier.CurrencyItem", 0);
     _questMoney = sConfigMgr->GetOption<uint32>("WorldTier.QuestMoney", 50000);
@@ -111,6 +112,16 @@ void WorldTierMgr::LoadFromDB()
             _areas[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = std::clamp(fields[3].Get<float>(), 0.0f, 1.0f);
         } while (result->NextRow());
     }
+
+    // the lowest difficulty wins, it is the one the way in from the heroic world leads to
+    for (auto const& [key, zone] : _zones)
+        if (MapEntry const* entry = sMapStore.LookupEntry(std::get<0>(key)); entry && entry->IsDungeon() && std::get<1>(key))
+        {
+            if (GetMapDifficultyData(entry->MapID, Difficulty(std::get<1>(key))))
+                _raisedInstances.try_emplace(entry->MapID, std::get<1>(key));
+            else
+                LOG_ERROR("sql.sql", "Table `world_tier_zone` raises difficulty {} of map {}, but the map does not have it.", std::get<1>(key), entry->MapID);
+        }
 
     auto loadStrength = [](char const* table, char const* key, auto& rows)
     {
@@ -467,6 +478,12 @@ void WorldTierMgr::SendQuestInfo(Player const* player, Quest const* quest) const
 {
     if (IsTierQuest(quest->GetQuestId()))
         player->PlayerTalkClass->SendQuestQueryResponse(quest);
+}
+
+uint8 WorldTierMgr::GetRaisedDifficulty(uint32 mapId) const
+{
+    auto itr = _raisedInstances.find(mapId);
+    return itr != _raisedInstances.end() ? itr->second : 0;
 }
 
 bool WorldTierMgr::IsInTown(Player const* player)

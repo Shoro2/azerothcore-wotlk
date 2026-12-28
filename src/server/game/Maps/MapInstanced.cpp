@@ -156,7 +156,7 @@ Map* MapInstanced::CreateInstanceForPlayer(const uint32 mapId, Player* player)
     }
     else
     {
-        Difficulty realdiff = player->GetDifficulty(IsRaid());
+        Difficulty realdiff = player->GetEntryDifficulty(GetEntry());
         uint32 destInstId = sInstanceSaveMgr->PlayerGetDestinationInstanceId(player, GetId(), realdiff);
 
         if (destInstId)
@@ -188,7 +188,7 @@ Map* MapInstanced::CreateInstanceForPlayer(const uint32 mapId, Player* player)
         {
             uint32 newInstanceId = sMapMgr->GenerateInstanceId();
             ASSERT(!FindInstanceMap(newInstanceId)); // pussywizard: instance with new id can't exist
-            Difficulty diff = player->GetGroup() ? player->GetGroup()->GetDifficulty(IsRaid()) : player->GetDifficulty(IsRaid());
+            Difficulty diff = player->GetGroup() && realdiff == player->GetDifficulty(IsRaid()) ? player->GetGroup()->GetDifficulty(IsRaid()) : realdiff;
             map = CreateInstance(newInstanceId, nullptr, diff, player);
         }
     }

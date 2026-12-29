@@ -498,8 +498,8 @@ static uint32 FactionRewardItem(Player const* player, uint32 itemId)
     if (!proto || !proto->InventoryType)
         return itemId;
 
-    bool const wrong = ((proto->Flags2 & ITEM_FLAG2_FACTION_ALLIANCE) && player->GetTeamId() != TEAM_ALLIANCE)
-        || ((proto->Flags2 & ITEM_FLAG2_FACTION_HORDE) && player->GetTeamId() != TEAM_HORDE);
+    bool const wrong = (proto->HasFlag2(ITEM_FLAG2_FACTION_ALLIANCE) && player->GetTeamId() != TEAM_ALLIANCE)
+        || (proto->HasFlag2(ITEM_FLAG2_FACTION_HORDE) && player->GetTeamId() != TEAM_HORDE);
     if (!wrong)
         return itemId;
 

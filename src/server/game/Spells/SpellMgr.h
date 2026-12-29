@@ -736,6 +736,8 @@ public:
     [[nodiscard]] SkillLineAbilityMapBounds GetSkillLineAbilityMapBounds(uint32 spell_id) const;
 
     [[nodiscard]] PetAura const* GetPetAura(uint32 spell_id, uint8 eff) const;
+    // A pet aura a script gives with Unit::AddPetAura; `.reload spell_pet_auras` keeps it
+    void AddScriptPetAura(uint32 spellId, uint8 effIndex, PetAura const& aura);
 
     [[nodiscard]] SpellEnchantProcEntry const* GetSpellEnchantProcEvent(uint32 enchId) const;
     [[nodiscard]] bool IsArenaAllowedEnchancment(uint32 ench_id) const;
@@ -869,6 +871,7 @@ private:
     SpellThreatMap             mSpellThreatMap;
     SpellMixologyMap           mSpellMixologyMap;
     SpellPetAuraMap            mSpellPetAuraMap;
+    SpellPetAuraMap            mScriptPetAuraMap;
     SpellLinkedMap             mSpellLinkedMap;
     SpellEnchantProcEventMap   mSpellEnchantProcEventMap;
     EnchantCustomAttribute     mEnchantCustomAttr;

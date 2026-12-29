@@ -1194,11 +1194,18 @@ SkillLineAbilityMapBounds SpellMgr::GetSkillLineAbilityMapBounds(uint32 spell_id
 
 PetAura const* SpellMgr::GetPetAura(uint32 spell_id, uint8 eff) const
 {
-    SpellPetAuraMap::const_iterator itr = mSpellPetAuraMap.find((spell_id << 8) + eff);
+    uint32 const key = (spell_id << 8) + eff;
+    SpellPetAuraMap::const_iterator itr = mSpellPetAuraMap.find(key);
     if (itr != mSpellPetAuraMap.end())
         return &itr->second;
-    else
-        return nullptr;
+
+    itr = mScriptPetAuraMap.find(key);
+    return itr != mScriptPetAuraMap.end() ? &itr->second : nullptr;
+}
+
+void SpellMgr::AddScriptPetAura(uint32 spellId, uint8 effIndex, PetAura const& aura)
+{
+    mScriptPetAuraMap[(spellId << 8) + effIndex] = aura;
 }
 
 SpellEnchantProcEntry const* SpellMgr::GetSpellEnchantProcEvent(uint32 enchId) const

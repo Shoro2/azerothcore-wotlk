@@ -7056,7 +7056,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
 
     // Script Hook For HandlePeriodicDamageAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
     if (GetAuraType() != SPELL_AURA_OBS_MOD_HEALTH)
-        heal = sWorldTierMgr->RaiseHeal(caster, GetSpellInfo(), heal);
+        heal = sWorldTierMgr->RaiseHeal(caster, target, GetSpellInfo(), heal);
 
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, heal, GetSpellInfo());
     sScriptMgr->ModifyHealReceived(target, caster, heal, GetSpellInfo());

@@ -4,4 +4,4 @@ ALTER TABLE `world_tier_zone`
 
 -- mode 3: a blow that is split by all who stand together (WORLD_TIER_SPELL_SHARED)
 ALTER TABLE `world_tier_spell`
-    MODIFY COLUMN `Mode` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 factor, 1 percent of the victim''s health, 2 untouched, 3 percent of the health for a blow that is shared';
+    MODIFY COLUMN `Mode` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 factor, 1 percent of the victim''s health (a heal: of the healed one''s), 2 untouched, 3 percent of the health for a blow that is shared';

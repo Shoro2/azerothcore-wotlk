@@ -429,6 +429,16 @@ WorldTierCreatureData const* WorldTierMgr::GetCreatureData(Unit const* unit)
     return unit && unit->IsCreature() ? unit->CustomData.Get<WorldTierCreatureData>(CREATURE_DATA) : nullptr;
 }
 
+WorldTierSpell const* WorldTierMgr::GetSpell(PlaceKey const& place, uint32 spellId, uint32 casterEntry) const
+{
+    for (uint32 mapId : { place.first, ANY_MAP })
+        for (uint32 entry : { casterEntry, 0u })
+            if (auto itr = _spells.find({ mapId, place.second, spellId, entry }); itr != _spells.end())
+                return &itr->second;
+
+    return nullptr;
+}
+
 int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage, bool tick /*= false*/) const
 {
     WorldTierCreatureData const* data = GetCreatureData(caster);
@@ -443,13 +453,7 @@ int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim,
     else if (spellInfo->HasAttribute(SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL))
         factor = data->ScaledSpellFactor;
 
-    WorldTierSpell const* own = nullptr;
-    for (uint32 mapId : { place.first, ANY_MAP })
-        for (uint32 entry : { caster->GetEntry(), 0u })
-            if (!own)
-                if (auto itr = _spells.find({ mapId, place.second, spellInfo->Id, entry }); itr != _spells.end())
-                    own = &itr->second;
-
+    WorldTierSpell const* own = GetSpell(place, spellInfo->Id, caster->GetEntry());
     if (own)
     {
         if (own->Mode == WORLD_TIER_SPELL_AS_IS)
@@ -472,7 +476,7 @@ int32 WorldTierMgr::RaiseSpellDamage(Creature const* caster, Unit const* victim,
     return int32(raised);
 }
 
-uint32 WorldTierMgr::RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const
+uint32 WorldTierMgr::RaiseHeal(Unit const* healer, Unit const* target, SpellInfo const* spellInfo, uint32 heal) const
 {
     WorldTierCreatureData const* data = GetCreatureData(healer);
     if (!data || !spellInfo || spellInfo->HasEffect(SPELL_EFFECT_HEAL_PCT) || spellInfo->HasEffect(SPELL_EFFECT_HEAL_MAX_HEALTH))
@@ -483,6 +487,16 @@ uint32 WorldTierMgr::RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, u
     // What a creature drains comes from damage that is raised already: only the rest is missing, or a single tick heals it completely.
     if (spellInfo->HasAura(SPELL_AURA_PERIODIC_LEECH) || spellInfo->HasEffect(SPELL_EFFECT_HEALTH_LEECH))
         factor = std::max(1.0f, factor / std::max(1.0f, scaled ? data->ScaledSpellFactor : data->SpellFactor));
+    else if (PlaceKey place; GetPlace(healer->FindMap(), place))    // for a drain the own numbers mean its damage
+        if (WorldTierSpell const* own = GetSpell(place, spellInfo->Id, healer->GetEntry()))
+        {
+            if (own->Mode == WORLD_TIER_SPELL_AS_IS)
+                return heal;
+            if (own->Mode == WORLD_TIER_SPELL_HEALTH_SHARE && target)
+                return uint32(target->CountPctFromMaxHealth(1) * own->Value);
+            if (own->Mode == WORLD_TIER_SPELL_FACTOR)
+                factor *= own->Value;
+        }
 
     return uint32(std::min(double(heal) * factor, 2000000000.0));
 }

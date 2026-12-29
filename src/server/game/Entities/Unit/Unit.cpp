@@ -9418,7 +9418,7 @@ void Unit::SendHealSpellLog(HealInfo const& healInfo, bool critical)
 
 int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
-    uint32 heal = sWorldTierMgr->RaiseHeal(this, healInfo.GetSpellInfo(), healInfo.GetHeal());
+    uint32 heal = sWorldTierMgr->RaiseHeal(this, healInfo.GetTarget(), healInfo.GetSpellInfo(), healInfo.GetHeal());
     sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
     healInfo.SetHeal(heal);
 

@@ -70,7 +70,7 @@ struct WorldTierItem
 enum WorldTierSpellMode : uint8
 {
     WORLD_TIER_SPELL_FACTOR       = 0,  // times Value, on top of the creature's factor
-    WORLD_TIER_SPELL_HEALTH_SHARE = 1,  // Value percent of the victim's maximum health
+    WORLD_TIER_SPELL_HEALTH_SHARE = 1,  // Value percent of the victim's maximum health, a heal: of the healed one's
     WORLD_TIER_SPELL_AS_IS        = 2,  // untouched
     WORLD_TIER_SPELL_SHARED       = 3   // Value percent of the victim's maximum health for the whole blow: a script splits it and casts each part, in ten thousandths, as the spell's amount
 };
@@ -107,7 +107,7 @@ public:
     [[nodiscard]] static WorldTierCreatureData const* GetCreatureData(Unit const* unit);
 
     [[nodiscard]] int32 RaiseSpellDamage(Creature const* caster, Unit const* victim, SpellInfo const* spellInfo, int32 damage, bool tick = false) const;
-    [[nodiscard]] uint32 RaiseHeal(Unit const* healer, SpellInfo const* spellInfo, uint32 heal) const;
+    [[nodiscard]] uint32 RaiseHeal(Unit const* healer, Unit const* target, SpellInfo const* spellInfo, uint32 heal) const;
 
     // Swaps the original pieces for their raised copies; a corpse (source) adds the currency of its rank
     void RaiseLoot(Loot& loot, Player const* owner, WorldObject const* source) const;
@@ -143,6 +143,8 @@ private:
     // How far into its zone a creature stands, 0 to 1
     [[nodiscard]] float GetProgress(PlaceKey const& place, WorldTierZone const& zone, Creature const* creature, uint8 originalLevel) const;
     [[nodiscard]] WorldTierStrength GetStrength(PlaceKey const& place, Creature const* creature) const;
+    // The spell's own numbers: this caster's before everybody's, this map's before every map's
+    [[nodiscard]] WorldTierSpell const* GetSpell(PlaceKey const& place, uint32 spellId, uint32 casterEntry) const;
     [[nodiscard]] WorldTierItem const* GetItem(PlaceKey const& place, uint32 itemId) const;
     void LoadQuests();
 

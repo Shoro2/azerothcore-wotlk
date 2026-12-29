@@ -101,9 +101,9 @@ TEST(PlayerCreateInfoMaskTest, BitsBeyondTheKnownRangeAreIgnored)
     // A mask naming races or classes that do not exist must not index past the arrays the caller
     // writes into. Only the bits inside the range survive.
     uint32 const racesWithJunk = MaskOf(RACE_HUMAN) | (1u << 20);
-    uint32 const classesWithJunk = MaskOf(CLASS_MAGE) | (1u << 20);
 
-    auto const got = Expand(racesWithJunk, classesWithJunk);
+    // Classes have no such bit here: the CoA classes fill the mask up to id 32.
+    auto const got = Expand(racesWithJunk, MaskOf(CLASS_MAGE));
 
     ASSERT_EQ(got.size(), 1u);
     EXPECT_EQ(got[0].first, RACE_HUMAN);

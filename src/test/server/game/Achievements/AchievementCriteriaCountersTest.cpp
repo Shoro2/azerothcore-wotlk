@@ -182,7 +182,7 @@ namespace
     public:
         CriteriaSaveHookCapture() : PlayerScript("CriteriaSaveHookCapture", { PLAYERHOOK_ON_CRITERIA_SAVE }) { }
 
-        void OnPlayerCriteriaSave(CharacterDatabaseTransaction /*trans*/, Player* /*player*/, uint16 critId,
+        void OnPlayerCriteriaSave(CharacterDatabaseTransaction /*trans*/, Player* /*player*/, uint32 critId,
                                   CriteriaProgress criteriaData) override
         {
             if (Capturing)

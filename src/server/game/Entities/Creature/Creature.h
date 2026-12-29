@@ -408,6 +408,8 @@ public:
     uint8 GetLeashTimer() const;
     // A world boss goes home at the leash even while he is hit, unless a script lets him follow like any other creature
     void SetFollowsBeyondLeash(bool follows) { m_followsBeyondLeash = follows; }
+    // How far this creature may be led from its place, where that is more than CreatureLeashRadius
+    void SetLeashRadius(float radius) { m_leashRadius = radius; }
 
     CreatureTextRepeatIds const& GetTextRepeatGroup(uint8 textGroup);
     void SetTextRepeatId(uint8 textGroup, uint8 id);
@@ -550,6 +552,7 @@ private:
     // Damaging one extends leash range on all of them.
     mutable std::shared_ptr<time_t> m_lastLeashExtensionTime;
     bool m_followsBeyondLeash = false;
+    float m_leashRadius = 0.0f;
 
     ObjectGuid m_cannotReachTarget;
 

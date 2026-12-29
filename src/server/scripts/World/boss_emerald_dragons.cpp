@@ -612,6 +612,8 @@ public:
     {
         boss_taerarAI(Creature* creature) : emerald_dragonAI(creature)
         {
+            // His knockback and his fear carry the fight away from his patrol
+            me->SetLeashRadius(200.0f);
         }
 
         void Reset() override

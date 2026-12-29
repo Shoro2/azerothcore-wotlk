@@ -2757,6 +2757,8 @@ bool Creature::CanCreatureAttack(Unit const* victim, bool skipDistCheck) const
     if (isWorldBoss() && GetMap()->GetWorldTier())
         dist = std::max(dist, 200.0f);
 
+    dist = std::max(dist, m_leashRadius);
+
     float x, y, z;
     x = y = z = 0.0f;
     MovementGenerator* idleSlot = GetMotionMaster()->GetMotionSlot(MOTION_SLOT_IDLE);

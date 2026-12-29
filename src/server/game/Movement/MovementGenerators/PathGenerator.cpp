@@ -907,7 +907,7 @@ void PathGenerator::CreateFilter()
 
         // creatures don't take environmental damage
         if (creature->CanEnterWater())
-            includeFlags |= (NAV_WATER | NAV_MAGMA);
+            includeFlags |= (NAV_WATER | NAV_MAGMA | NAV_SLIME);
     }
     else // assume Player
     {
@@ -927,7 +927,7 @@ void PathGenerator::CreateFilter()
 #endif
         {
             // perfect support not possible, just stay 'safe'
-            includeFlags |= (NAV_GROUND | NAV_GROUND_STEEP | NAV_WATER | NAV_MAGMA);
+            includeFlags |= (NAV_GROUND | NAV_GROUND_STEEP | NAV_WATER | NAV_MAGMA | NAV_SLIME);
         }
     }
 
@@ -978,8 +978,9 @@ NavTerrain PathGenerator::GetNavTerrain(float x, float y, float z) const
         case MAP_LIQUID_TYPE_OCEAN:
             return NAV_WATER;
         case MAP_LIQUID_TYPE_MAGMA:
-        case MAP_LIQUID_TYPE_SLIME:
             return NAV_MAGMA;
+        case MAP_LIQUID_TYPE_SLIME:
+            return NAV_SLIME;
         default:
             return NAV_GROUND;
     }

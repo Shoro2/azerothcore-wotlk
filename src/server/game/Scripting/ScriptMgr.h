@@ -30,13 +30,14 @@
 #include "Group.h"
 #include "InstanceScript.h"
 #include "LFGMgr.h"
-#include "ObjectMgr.h"
+#include "Log.h"
 #include "PetDefines.h"
 #include "SharedDefines.h"
 #include "Tuples.h"
 #include "Weather.h"
 #include "World.h"
 #include <atomic>
+#include <list>
 
 // Add support old api modules
 #include "AllScriptsObjects.h"
@@ -185,6 +186,8 @@ public: /* ServerScript */
 
 public: /* SessionScript */
     void OnSessionUpdate(WorldSession* session, uint32 diff);
+    bool OnWardenCheckExpectedResult(WorldSession* session, WardenCheck const& check, std::vector<uint8>& expected);
+    void OnWardenPenalty(WorldSession* session, uint16 checkId, WardenActions action, std::string const& reason);
 
 public: /* WorldScript */
     void OnLoadCustomDatabaseTable();
@@ -350,6 +353,7 @@ public: /* PlayerScript */
     void OnPlayerDuelStart(Player* player1, Player* player2);
     void OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType type);
     void OnPlayerBeforeSendChatMessage(Player* player, uint32& type, uint32& lang, std::string& msg);
+    bool OnPlayerCanSpeakUnlearnedLanguage(Player* player, uint32 type, uint32 lang);
     void OnPlayerEmote(Player* player, uint32 emote);
     void OnPlayerTextEmote(Player* player, uint32 textEmote, uint32 emoteNum, ObjectGuid guid);
     void OnPlayerSpellCast(Player* player, Spell* spell, bool skipCheck);
@@ -494,6 +498,7 @@ public: /* PlayerScript */
     void OnPlayerQuestAbandon(Player* player, uint32 questId);
     void OnPlayerQuestAccept(Player* player, Quest const* quest);
     bool OnPlayerCanSendErrorAlreadyLooted(Player* player);
+    bool OnPlayerCanRollNeed(Player const* player, ItemTemplate const* proto, LootItem const& item, WorldObject const* source);
     void OnPlayerAfterCreatureLoot(Player* player);
     void OnPlayerAfterCreatureLootMoney(Player* player);
     bool OnPlayerCanFlyInZone(Player* player, uint32 mapId, uint32 zoneId, SpellInfo const* bySpell);
@@ -519,6 +524,7 @@ public: /* PlayerScript */
     void OnPlayerGetTrainerSpellState(Player const* player, uint32 trainerId, uint32 spellId, Trainer::SpellState& state);
     void OnPlayerAfterTrainSpell(Player* player, Creature* trainer, uint32 spellId);
     bool OnPlayerRefreshQuestGiver(Player* player, Object* questGiver, Quest const* quest);
+    void OnPlayerGetQuestMinLevel(Player const* player, Quest const* quest, uint32& minLevel);
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);
@@ -576,13 +582,14 @@ public: /* GlobalScript */
     bool OnBeforeLootEqualChanced(Player const* player, LootStoreItemList EqualChanced, Loot& loot, LootStore const& store);
     void OnInitializeLockedDungeons(Player* player, uint8& level, uint32& lockData, lfg::LFGDungeonData const* dungeon);
     void OnAfterInitializeLockedDungeons(Player* player);
-    void OnAfterUpdateEncounterState(Map* map, EncounterCreditType type, uint32 creditEntry, Unit* source, Difficulty difficulty_fixed, DungeonEncounterList const* encounters, uint32 dungeonCompleted, bool updated);
+    void OnAfterUpdateEncounterState(Map* map, EncounterCreditType type, uint32 creditEntry, Unit* source, Difficulty difficulty_fixed, std::list<DungeonEncounter const*> const* encounters, uint32 dungeonCompleted, bool updated);
     void OnBeforeWorldObjectSetPhaseMask(WorldObject const* worldObject, uint32& oldPhaseMask, uint32& newPhaseMask, bool& useCombinedPhases, bool& update);
     bool OnIsAffectedBySpellModCheck(SpellInfo const* affectSpell, SpellInfo const* checkSpell, SpellModifier const* mod);
     bool OnSpellHealingBonusTakenNegativeModifiers(Unit const* target, Unit const* caster, SpellInfo const* spellInfo, float& val);
     void OnLoadSpellCustomAttr(SpellInfo* spell);
     bool OnAllowedForPlayerLootCheck(Player const* player, ObjectGuid source);
     bool OnAllowedToLootContainerCheck(Player const* player, ObjectGuid source);
+    bool CanLootOtherFactionItem(Player const* player, ItemTemplate const* proto, ObjectGuid source);
     void OnInstanceIdRemoved(uint32 instanceId);
     void OnBeforeSetBossState(uint32 id, EncounterState newState, EncounterState oldState, Map* instance);
     void AfterInstanceGameObjectCreate(Map* instance, GameObject* go);
@@ -628,7 +635,7 @@ public: /* UnitScript */
     void OnUnitSetShapeshiftForm(Unit* unit, uint8 form);
 
 public: /* MovementHandlerScript */
-    void OnPlayerMove(Player* player, MovementInfo movementInfo, uint32 opcode);
+    void OnPlayerMove(Player* player, MovementInfo const& movementInfo, uint32 opcode);
 
 public: /* AllCreatureScript */
     //listener function (OnAllCreatureUpdate) is called by OnCreatureUpdate
@@ -837,6 +844,9 @@ private:
 
 #define sScriptMgr ScriptMgr::instance()
 
+// Keeps ObjectMgr.h out of this header.
+AC_GAME_API uint32 GetDatabaseScriptId(std::string const& name);
+
 template<class TScript>
 class ScriptRegistry
 {
@@ -908,7 +918,7 @@ public:
 
                 // Get an ID for the script. An ID only exists if it's a script that is assigned in the database
                 // through a script name (or similar).
-                uint32 id = sObjectMgr->GetScriptId(script->GetName().c_str());
+                uint32 id = GetDatabaseScriptId(script->GetName());
                 if (id)
                 {
                     // Try to find an existing script.
@@ -965,6 +975,20 @@ public:
                 sScriptMgr->IncreaseScriptCount();
             }
         }
+    }
+
+    // Deletes every script. Hooks still fire after this (the static destructors of
+    // GroupMgr and AuctionHouseMgr run after ScriptMgr::Unload()), so each hook list
+    // is emptied but kept: CALL_ENABLED_HOOKS indexes EnabledHooks by hook type.
+    static void Unload()
+    {
+        for (auto const& [scriptID, script] : ScriptPointerList)
+            delete script;
+
+        ScriptPointerList.clear();
+
+        for (auto& hookScripts : EnabledHooks)
+            hookScripts.clear();
     }
 
     // Gets a script by its ID (assigned by ObjectMgr).

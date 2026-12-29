@@ -20,8 +20,10 @@
 
 #include "Battleground.h"
 #include "BattlegroundQueue.h"
+#include "BattlegroundUtils.h"
 #include "CreatureAIImpl.h"
 #include "DBCEnums.h"
+#include "ObjectGuid.h"
 #include <unordered_map>
 
 typedef std::map<uint32, Battleground*> BattlegroundContainer;
@@ -73,7 +75,8 @@ public:
     void BuildPlayerJoinedBattlegroundPacket(WorldPacket* data, Player* player);
     void BuildPlayerLeftBattlegroundPacket(WorldPacket* data, ObjectGuid guid);
     void BuildBattlegroundListPacket(WorldPacket* data, ObjectGuid guid, Player* player, BattlegroundTypeId bgTypeId, uint8 fromWhere);
-    void BuildGroupJoinedBattlegroundPacket(WorldPacket* data, GroupJoinBattlegroundResult result);
+    void BuildGroupJoinedBattlegroundPacket(WorldPacket* data, GroupJoinBattlegroundResult result,
+        ObjectGuid blockerGuid = ObjectGuid::Empty);
     void BuildBattlegroundStatusPacket(WorldPacket* data, Battleground* bg, uint8 queueSlot, uint8 statusId, uint32 time1, uint32 time2, uint8 arenaType, TeamId teamId, bool isRated = false, BattlegroundTypeId forceBgTypeId = BATTLEGROUND_TYPE_NONE);
     void SendAreaSpiritHealerQueryOpcode(Player* player, Battleground* bg, ObjectGuid guid);
 
@@ -81,7 +84,9 @@ public:
     Battleground* GetBattlegroundThroughClientInstance(uint32 instanceId, BattlegroundTypeId bgTypeId);
     Battleground* GetBattleground(uint32 instanceID, BattlegroundTypeId bgTypeId);
     Battleground* GetBattlegroundTemplate(BattlegroundTypeId bgTypeId);
-    Battleground* CreateNewBattleground(BattlegroundTypeId bgTypeId, PvPDifficultyEntry const* bracketEntry, uint8 arenaType, bool isRated);
+    // playersPerTeam: players matched on each side; when non-zero and below the random type's max per team,
+    // a random pick skips maps whose minimum it does not meet
+    Battleground* CreateNewBattleground(BattlegroundTypeId bgTypeId, PvPDifficultyEntry const* bracketEntry, uint8 arenaType, bool isRated, uint32 playersPerTeam = 0);
     std::vector<Battleground const*> GetActiveBattlegrounds();
 
     void AddBattleground(Battleground* bg);
@@ -102,6 +107,9 @@ public:
     BattlegroundQueue& GetBattlegroundQueue(BattlegroundQueueTypeId bgQueueTypeId) { return m_BattlegroundQueues[bgQueueTypeId]; }
     void ScheduleQueueUpdate(uint32 arenaMatchmakerRating, uint8 arenaType, BattlegroundQueueTypeId bgQueueTypeId, BattlegroundTypeId bgTypeId, BattlegroundBracketId bracket_id);
     uint32 GetPrematureFinishTime() const;
+
+    void RecordRandomBGDemand(BattlegroundBracketId bracketId, uint32 peakPlayersPerTeam);
+    [[nodiscard]] RandomBGDemand const& GetRandomBGDemand(BattlegroundBracketId bracketId) const { return _randomBGDemand[bracketId]; }
 
     void ToggleArenaTesting();
     void ToggleTesting();
@@ -126,6 +134,15 @@ public:
     void LoadBattleMastersEntry();
     void CheckBattleMasters();
 
+    BattlegroundTemplate const* GetBattlegroundTemplateByTypeId(BattlegroundTypeId id) const
+    {
+        auto const& itr = _battlegroundTemplates.find(id);
+        if (itr != _battlegroundTemplates.end())
+            return &itr->second;
+
+        return nullptr;
+    }
+
     BattlegroundTypeId GetBattleMasterBG(uint32 entry) const
     {
         BattleMastersMap::const_iterator itr = mBattleMastersMap.find(entry);
@@ -146,7 +163,7 @@ public:
 private:
     bool CreateBattleground(BattlegroundTemplate const* bgTemplate);
     uint32 CreateClientVisibleInstanceId(BattlegroundTypeId bgTypeId, BattlegroundBracketId bracket_id);
-    BattlegroundTypeId GetRandomBG(BattlegroundTypeId id, uint32 minLevel);
+    BattlegroundTypeId GetRandomBG(BattlegroundTypeId id, PvPDifficultyEntry const* bracketEntry, uint32 playersPerTeam);
 
     typedef std::map<BattlegroundTypeId, BattlegroundData> BattlegroundDataContainer;
     BattlegroundDataContainer bgDataStore;
@@ -160,15 +177,7 @@ private:
     uint32 m_AutoDistributionTimeChecker;
     uint32 m_NextPeriodicQueueUpdateTime;
     BattleMastersMap mBattleMastersMap;
-
-    BattlegroundTemplate const* GetBattlegroundTemplateByTypeId(BattlegroundTypeId id)
-    {
-        auto const& itr = _battlegroundTemplates.find(id);
-        if (itr != _battlegroundTemplates.end())
-            return &itr->second;
-
-        return nullptr;
-    }
+    std::array<RandomBGDemand, MAX_BATTLEGROUND_BRACKETS> _randomBGDemand;
 
     BattlegroundTemplate const* GetBattlegroundTemplateByMapId(uint32 mapId)
     {

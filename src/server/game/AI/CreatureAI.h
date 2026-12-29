@@ -97,9 +97,9 @@ public:
 
     WorldObject* GetSummoner() const;
 
-    explicit CreatureAI(Creature* creature) : UnitAI(creature), me(creature), _boundary(nullptr), _negateBoundary(false), _isEngaged(false), m_MoveInLineOfSight_locked(false) { }
+    explicit CreatureAI(Creature* creature);
 
-    ~CreatureAI() override {}
+    ~CreatureAI() override;
 
     /// @brief Check if creature is currently engaged in combat
     bool IsEngaged() const { return _isEngaged; }
@@ -158,7 +158,7 @@ public:
 
     virtual void SummonedCreatureEvade(Creature* /*summon*/) {}
 
-    // Called when hit by a spell
+    // Called when hit by a spell. caster is null for a spell cast by a GameObject without an owner.
     virtual void SpellHit(Unit* /*caster*/, SpellInfo const* /*spell*/) {}
 
     // Called when spell hits a target
@@ -211,6 +211,10 @@ public:
 
     // Called when owner attacks something
     virtual void OwnerAttacked(Unit* target) { OnOwnerCombatInteraction(target); }
+
+    virtual void OwnerCommandedPet(CommandStates /*command*/, Unit* /*target*/) { }
+
+    virtual void OwnerChangedPetReactState(ReactStates /*state*/) { }
 
     // Default handler for owner combat interactions — makes controlled creatures auto-engage
     void OnOwnerCombatInteraction(Unit* target);
@@ -266,6 +270,10 @@ public:
 
     // Called when an aura is removed or expires.
     virtual void OnAuraRemove(AuraApplication* /*aurApp*/, AuraRemoveMode /*mode*/) { }
+
+    // Whether the creature fights at range, even while it is temporarily chasing into melee.
+    // False by default: AIs that switch from a ranged chase to a melee one should override it.
+    [[nodiscard]] virtual bool IsRangedUnit() const { return false; }
 
     virtual void DistancingStarted() {}
     virtual void DistancingEnded() {}

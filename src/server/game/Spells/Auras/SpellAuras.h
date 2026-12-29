@@ -40,6 +40,7 @@ class AuraApplication
     friend void Unit::_ApplyAura(AuraApplication* aurApp, uint8 effMask);
     friend void Unit::_UnapplyAura(AuraApplicationMap::iterator& i, AuraRemoveMode removeMode);
     friend void Unit::_ApplyAuraEffect(Aura* aura, uint8 effIndex);
+    friend void Unit::ModifyAuraState(AuraStateType flag, bool apply);
     friend void Unit::RemoveAura(AuraApplication* aurApp, AuraRemoveMode mode);
     friend AuraApplication* Unit::_CreateAuraApplication(Aura* aura, uint8 effMask);
 private:
@@ -50,6 +51,7 @@ private:
     uint8 _flags;                                  // Aura info flag
     uint8 _effectsToApply;                         // Used only at spell hit to determine which effect should be applied
     bool _needClientUpdate: 1;
+    bool _isApplied: 1;
 
     // xinef: stacking
     uint8 _disableMask;
@@ -69,13 +71,21 @@ public:
     bool HasEffect(uint8 effect) const { ASSERT(effect < MAX_SPELL_EFFECTS); return (_flags & (1 << effect)) != 0; }
     bool IsPositive() const { return (_flags & AFLAG_POSITIVE) != 0; }
     bool IsSelfcasted() const { return (_flags & AFLAG_CASTER) != 0; }
+    bool CanBeDispelled(uint32 dispelMask, bool steal = false) const;
     uint8 GetEffectsToApply() const { return _effectsToApply; }
 
     void SetRemoveMode(AuraRemoveMode mode) { _removeMode = mode; }
     AuraRemoveMode GetRemoveMode() const {return _removeMode;}
 
-    void SetNeedClientUpdate() { _needClientUpdate = true;}
+    void SetNeedClientUpdate()
+    {
+        _needClientUpdate = true;
+        if (_slot < MAX_AURAS && _target->GetVisibleAura(_slot) == this)
+            _target->SetVisibleAuraUpdate(_slot);
+    }
     bool IsNeedClientUpdate() const { return _needClientUpdate;}
+    // Flags as the client reads them (also in party aura lists): there AFLAG_POSITIVE means "can be cancelled"
+    uint8 GetClientFlags() const;
     void BuildUpdatePacket(ByteBuffer& data, bool remove) const;
     void ClientUpdate(bool remove = false);
 
@@ -97,6 +107,7 @@ public:
 
 class Aura
 {
+    friend class AuraEffect;
     friend Aura* Unit::_TryStackingOrRefreshingExistingAura(SpellInfo const* newAura, uint8 effMask, Unit* caster, int32* baseAmount, Item* castItem, ObjectGuid casterGUID, bool noPeriodicReset);
 public:
     typedef std::map<ObjectGuid, AuraApplication*> ApplicationMap;
@@ -152,6 +163,7 @@ public:
         auto itr = m_scriptValues.find(key);
         return itr != m_scriptValues.end() ? itr->second : 0;
     }
+    bool HasCasterDiedSinceApply(Unit const* caster) const;
     int32 GetMaxDuration() const { return m_maxDuration; }
     void SetMaxDuration(int32 duration) { m_maxDuration = duration; }
     int32 CalcMaxDuration() const { return CalcMaxDuration(GetCaster()); }
@@ -186,6 +198,7 @@ public:
     bool IsRemovedOnShapeLost(Unit* target) const;
     bool CanBeSaved() const;
     bool IsRemoved() const { return m_isRemoved; }
+    [[nodiscard]] bool IsChanneled() const { return Channeled; }
     bool CanBeSentToClient() const;
     // Single cast aura helpers
     bool IsSingleTarget() const {return m_isSingleTarget; }
@@ -254,7 +267,6 @@ public:
     // Spell Proc Hooks
     bool CallScriptCheckProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo);
     bool CallScriptCheckEffectProcHandlers(AuraEffect const* aurEff, AuraApplication const* aurApp, ProcEventInfo& eventInfo);
-    bool CallScriptAfterCheckProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo, bool isTriggeredAtSpellProcEvent);
     bool CallScriptPrepareProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo);
     bool CallScriptProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo);
     void CallScriptAfterProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo);
@@ -278,6 +290,14 @@ public:
 
 private:
     void _DeleteRemovedApplications();
+    void _SetPeriodicEffect(uint8 effIndex, bool isPeriodic)
+    {
+        ASSERT(effIndex < MAX_SPELL_EFFECTS);
+        if (isPeriodic)
+            PeriodicEffectMask |= (uint8(1) << effIndex);
+        else
+            PeriodicEffectMask &= ~(uint8(1) << effIndex);
+    }
     std::map<uint32, uint64> m_scriptValues;
 
 protected:
@@ -287,6 +307,7 @@ protected:
     uint32 const m_castItemEntry;                       // when deleted, we could retrieve some information from template instead
     time_t const m_applyTime;
     uint64 const m_applySequence;
+    Milliseconds m_refreshTime;                         // last apply or refresh, m_applyTime stays at the first one
     WorldObject* const m_owner;
 
     int32 m_maxDuration;                                // Max aura duration
@@ -297,13 +318,16 @@ protected:
     uint8 const m_casterLevel;                          // Aura level (store caster level for correct show level dep amount)
     uint8 m_procCharges;                                // Aura charges (0 for infinite)
     uint8 m_stackAmount;                                // Aura stack amount
-
-    AuraEffect* m_effects[3];
-    ApplicationMap m_applications;
+    uint8 PeriodicEffectMask;                           // Bitmask of effects with m_isPeriodic == true
 
     bool m_isRemoved: 1;
     bool m_isSingleTarget: 1;                       // true if it's a single target spell and registered at caster - can change at spell steal for example
     bool m_isUsingCharges: 1;
+    bool Channeled: 1;
+    bool HasRemovedApplications: 1;
+
+    AuraEffect* m_effects[3];
+    ApplicationMap m_applications;
 
     TimePoint m_procCooldown;
 

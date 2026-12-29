@@ -58,11 +58,21 @@ public:
     // Set phase mask for phase checks
     void SetPhase(uint32 phase);
 
+    // Time at which the corpse disappears
+    time_t TestGetCorpseRemoveTime() const { return m_corpseRemoveTime; }
+
     // Set faction for friendliness checks
     // Use hostile factions (14 = hostile monster) for combat tests
     void SetHostileFaction() { SetFaction(14); }
     void SetFriendlyFaction() { SetFaction(35); }
     void SetFaction(uint32 faction);
+
+    // Mark as player-controlled; two player-controlled units get a PvPCombatReference
+    void SetControlledByPlayer(bool controlled) { m_ControlledByPlayer = controlled; }
+
+    // Native object scale used by scale tests instead of the template models
+    float GetNativeObjectScale() const override { return _testNativeObjectScale; }
+    void SetTestNativeObjectScale(float scale) { _testNativeObjectScale = scale; }
 
     // Complete setup for combat/threat testing
     // Sets creature to be alive, in-world, hostile, and initializes managers
@@ -80,6 +90,7 @@ public:
 
 private:
     Map* _testMap = nullptr;
+    float _testNativeObjectScale = 1.0f;
     static CreatureTemplate* _fakeCreatureTemplate;
     static bool _fakeTemplateInitialized;
 };

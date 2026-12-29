@@ -27,6 +27,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "Map.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
 #include "MovementPacketBuilder.h"
@@ -48,13 +49,17 @@
 #include "TemporarySummon.h"
 #include "Tokenize.h"
 #include "Totem.h"
+#include "TotemAI.h"
 #include "Transport.h"
+#include "Unit.h"
 #include "UpdateData.h"
 #include "UpdateFieldFlags.h"
 #include "UpdateMask.h"
 #include "Util.h"
 #include "Vehicle.h"
+#include "VehicleDefines.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
@@ -73,7 +78,19 @@ constexpr float VisibilityDistances[AsUnderlyingType(VisibilityDistanceType::Max
     VISIBILITY_DISTANCE_INFINITE
 };
 
-Object::Object() : m_PackGUID(sizeof(uint64) + 1)
+namespace
+{
+    inline void InvalidateUnitCollisionCacheIfNeeded(Object* obj, uint16 index, uint32 oldval, uint32 newval)
+    {
+        if (index == OBJECT_FIELD_SCALE_X || index == UNIT_FIELD_COMBATREACH ||
+            index == UNIT_FIELD_NATIVEDISPLAYID || index == UNIT_FIELD_MOUNTDISPLAYID ||
+            (index == UNIT_FIELD_FLAGS && ((oldval ^ newval) & UNIT_FLAG_MOUNT)))
+            if (Unit* unit = obj->ToUnit())
+                unit->InvalidateCollisionCache();
+    }
+}
+
+Object::Object()
 {
     m_objectTypeId      = TYPEID_OBJECT;
     m_objectType        = TYPEMASK_OBJECT;
@@ -83,6 +100,7 @@ Object::Object() : m_PackGUID(sizeof(uint64) + 1)
     _fieldNotifyFlags   = UF_FLAG_DYNAMIC;
 
     m_inWorld           = false;
+    _isNewObject        = false;
     m_objectUpdated     = false;
 
     sScriptMgr->OnConstructObject(this);
@@ -156,6 +174,10 @@ void Object::AddToWorld()
 
     m_inWorld = true;
 
+    if (Player* player = ToPlayer())
+        if (Map* map = player->FindMap())
+            map->AddPlayerToStore(player);
+
     // synchronize values mirror with values array (changes will send in updatecreate opcode any way
     ASSERT(!m_objectUpdated);
     ClearUpdateMask(false);
@@ -165,6 +187,10 @@ void Object::RemoveFromWorld()
 {
     if (!m_inWorld)
         return;
+
+    if (Player* player = ToPlayer())
+        if (Map* map = player->FindMap())
+            map->RemovePlayerFromStore(player);
 
     m_inWorld = false;
 
@@ -189,7 +215,7 @@ void Object::BuildCreateUpdateBlockForPlayer(UpdateData* data, Player* target)
     if (!target)
         return;
 
-    uint8  updatetype = UPDATETYPE_CREATE_OBJECT;
+    uint8  updatetype = _isNewObject ? UPDATETYPE_CREATE_OBJECT2 : UPDATETYPE_CREATE_OBJECT;
     uint16 flags      = m_updateFlag;
 
     /** lower flag1 **/
@@ -478,11 +504,21 @@ void Object::BuildMovementUpdate(ByteBuffer* data, uint16 flags) const
     if (flags & UPDATEFLAG_VEHICLE)
     {
         /// @todo Allow players to aquire this updateflag.
-        *data << uint32(unit->GetVehicleKit()->GetVehicleInfo()->m_ID);
-        if (unit->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
-            *data << float(unit->GetTransOffsetO());
-        else
-            *data << float(unit->GetOrientation());
+        VehicleEntry const* vehicleInfo = unit->GetVehicleKit()->GetVehicleInfo();
+        *data << uint32(vehicleInfo->m_ID);
+        bool const onTransport = unit->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
+        float orientation = onTransport ? unit->GetTransOffsetO() : unit->GetOrientation();
+
+        // The client takes this angle as the middle of the arc a fixed turret can turn in
+        Creature const* creature = unit->ToCreature();
+        if (creature && (vehicleInfo->m_flags & VEHICLE_FLAG_FIXED_POSITION))
+        {
+            Position const& home = onTransport ? creature->GetTransportHomePosition() : creature->GetHomePosition();
+            if (home != Position())
+                orientation = home.GetOrientation();
+        }
+
+        *data << float(orientation);
     }
 
     // 0x200
@@ -522,10 +558,7 @@ void Object::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* targe
 void Object::AddToObjectUpdateIfNeeded()
 {
     if (m_inWorld && !m_objectUpdated)
-    {
-        AddToObjectUpdate();
-        m_objectUpdated = true;
-    }
+        m_objectUpdated = AddToObjectUpdate();
 }
 
 void Object::ClearUpdateMask(bool remove)
@@ -629,6 +662,9 @@ bool Object::_LoadIntoDataField(std::string const& data, uint32 startOffset, uin
         _changesMask.SetBit(startOffset + index);
     }
 
+    if (Unit* unit = ToUnit())
+        unit->InvalidateCollisionCache();
+
     return true;
 }
 
@@ -638,8 +674,11 @@ void Object::SetInt32Value(uint16 index, int32 value)
 
     if (m_int32Values[index] != value)
     {
+        uint32 const oldval = static_cast<uint32>(m_int32Values[index]);
         m_int32Values[index] = value;
         _changesMask.SetBit(index);
+
+        InvalidateUnitCollisionCacheIfNeeded(this, index, oldval, static_cast<uint32>(value));
 
         AddToObjectUpdateIfNeeded();
     }
@@ -651,8 +690,11 @@ void Object::SetUInt32Value(uint16 index, uint32 value)
 
     if (m_uint32Values[index] != value)
     {
+        uint32 const oldval = m_uint32Values[index];
         m_uint32Values[index] = value;
         _changesMask.SetBit(index);
+
+        InvalidateUnitCollisionCacheIfNeeded(this, index, oldval, value);
 
         AddToObjectUpdateIfNeeded();
     }
@@ -662,8 +704,11 @@ void Object::UpdateUInt32Value(uint16 index, uint32 value)
 {
     ASSERT(index < m_valuesCount || PrintIndexError(index, true));
 
+    uint32 const oldval = m_uint32Values[index];
     m_uint32Values[index] = value;
     _changesMask.SetBit(index);
+
+    InvalidateUnitCollisionCacheIfNeeded(this, index, oldval, value);
 }
 
 void Object::SetUInt64Value(uint16 index, uint64 value)
@@ -740,6 +785,10 @@ void Object::SetFloatValue(uint16 index, float value)
     {
         m_floatValues[index] = value;
         _changesMask.SetBit(index);
+
+        if (index == OBJECT_FIELD_SCALE_X || index == UNIT_FIELD_COMBATREACH)
+            if (Unit* unit = ToUnit())
+                unit->InvalidateCollisionCache();
 
         AddToObjectUpdateIfNeeded();
     }
@@ -844,6 +893,8 @@ void Object::SetFlag(uint16 index, uint32 newFlag)
         m_uint32Values[index] = newval;
         _changesMask.SetBit(index);
 
+        InvalidateUnitCollisionCacheIfNeeded(this, index, oldval, newval);
+
         AddToObjectUpdateIfNeeded();
     }
 }
@@ -860,6 +911,8 @@ void Object::RemoveFlag(uint16 index, uint32 oldFlag)
     {
         m_uint32Values[index] = newval;
         _changesMask.SetBit(index);
+
+        InvalidateUnitCollisionCacheIfNeeded(this, index, oldval, newval);
 
         AddToObjectUpdateIfNeeded();
     }
@@ -1063,7 +1116,7 @@ void MovementInfo::OutDebug()
 }
 
 WorldObject::WorldObject() : WorldLocation(),
-    LastUsedScriptID(0), m_name(""), m_isActive(false), _visibilityDistanceOverrideType(VisibilityDistanceType::Normal), m_zoneScript(nullptr),
+    LastUsedScriptID(0), m_name(""), m_isActive(false), _visibilityDistanceOverrideType(VisibilityDistanceType::Normal), _lastPositionDataPhaseMask(0), m_zoneScript(nullptr),
     _zoneId(0), _areaId(0), _floorZ(INVALID_HEIGHT), _outdoors(false), _liquidData(), _updatePositionData(false), m_transport(nullptr),
     m_currMap(nullptr), _heartbeatTimer(HEARTBEAT_INTERVAL), m_InstanceId(0), m_phaseMask(PHASEMASK_NORMAL), m_useCombinedPhases(true),
     m_notifyflags(0), m_executed_notifies(0), _objectVisibilityContainer(this)
@@ -1176,18 +1229,19 @@ void WorldObject::_Create(ObjectGuid::LowType guidlow, HighGuid guidhigh, uint32
     SetPhaseMask(phaseMask, false);
 }
 
-void WorldObject::SetPositionDataUpdate()
+void WorldObject::SetPositionDataUpdate(bool updateCharmed /*= true*/)
 {
     _updatePositionData = true;
 
     // Calls immediately for charmed units
-    if (IsCreature() && ToUnit()->IsCharmedOwnedByPlayerOrPlayer())
+    if (updateCharmed && IsCreature() && ToUnit()->IsCharmedOwnedByPlayerOrPlayer())
         UpdatePositionData();
 }
 
 void WorldObject::UpdatePositionData()
 {
     _updatePositionData = false;
+    _lastPositionDataPhaseMask = GetPhaseMask();
 
     PositionFullTerrainStatus data;
     GetMap()->GetFullTerrainStatusForPosition(GetPhaseMask(), GetPositionX(), GetPositionY(), GetPositionZ(), GetCollisionHeight(), data);
@@ -2016,7 +2070,8 @@ bool WorldObject::CanDetectInvisibilityOf(WorldObject const* obj) const
     // It isn't possible in invisibility to detect something that can't detect the invisible object
     // (it's at least true for spell: 66)
     // It seems like that only Units are affected by this check (couldn't see arena doors with preparation invisibility)
-    if (obj->ToUnit())
+    // and only unit seers are subject to it - invisible trap gameobjects must still "see" their victims to cast at them
+    if (ToUnit() && obj->ToUnit())
     {
         // Permanently invisible creatures should be able to engage non-invisible targets.
         // ex. Skulking Witch (20882) / Greater Invisibility (16380)
@@ -2068,8 +2123,9 @@ bool WorldObject::CanDetectInvisibilityOf(WorldObject const* obj) const
 
 bool WorldObject::CanDetectStealthOf(WorldObject const* obj, bool checkAlert) const
 {
-    // Combat reach is the minimal distance (both in front and behind),
-    //   and it is also used in the range calculation.
+    // A target closer than 1.5 yards is always detected, in front or behind, whatever the combat reach.
+    // This is an approximation, based on measurements from WoW Classic.
+    // Combat reach is only used in the range calculation, for targets in front.
     // One stealth point increases the visibility range by 0.3 yard.
 
     if (!obj->m_stealth.GetFlags())
@@ -2086,11 +2142,18 @@ bool WorldObject::CanDetectStealthOf(WorldObject const* obj, bool checkAlert) co
     if (IsUnit())
         combatReach = ((Unit*)this)->GetCombatReach();
 
-    if (distance < combatReach)
+    constexpr float alwaysDetectDistance = 1.5f;
+    if (IsUnit() && distance < alwaysDetectDistance)
         return true;
 
-    if (!HasInArc(M_PI, obj))
+    // Only check back for units, it does not make sense for gameobjects
+    if (IsUnit() && !HasInArc(M_PI, obj))
         return false;
+
+    // Traps should detect stealth always
+    if (GameObject const* go = ToGameObject())
+        if (go->GetGoType() == GAMEOBJECT_TYPE_TRAP)
+            return true;
 
     for (uint32 i = 0; i < TOTAL_STEALTH_TYPES; ++i)
     {
@@ -2186,6 +2249,18 @@ void WorldObject::SendMessageToSet(WorldPacket const* data, Player const* skippe
     notifier.Visit(GetObjectVisibilityContainer().GetVisiblePlayersMap());
 }
 
+bool WorldObject::HasBroadcastRecipients(Player const* skipped_rcvr) const
+{
+    VisiblePlayersMap const& visiblePlayers = GetObjectVisibilityContainer().GetVisiblePlayersMap();
+    if (visiblePlayers.empty())
+        return false;
+
+    if (visiblePlayers.size() == 1 && visiblePlayers.begin()->second == skipped_rcvr)
+        return false;
+
+    return true;
+}
+
 void WorldObject::SendObjectDeSpawnAnim(ObjectGuid guid)
 {
     WorldPacket data(SMSG_GAMEOBJECT_DESPAWN_ANIM, 8);
@@ -2243,7 +2318,7 @@ void WorldObject::AddObjectToRemoveList()
     map->AddObjectToRemoveList(this);
 }
 
-TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropertiesEntry const* properties /*= nullptr*/, uint32 duration /*= 0*/, WorldObject* summoner /*= nullptr*/, uint32 spellId /*= 0*/, uint32 vehId /*= 0*/, bool visibleBySummonerOnly /*= false*/)
+TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropertiesEntry const* properties /*= nullptr*/, uint32 duration /*= 0*/, WorldObject* summoner /*= nullptr*/, uint32 spellId /*= 0*/, uint32 vehId /*= 0*/, bool visibleBySummonerOnly /*= false*/, Vehicle* boardOn /*= nullptr*/, int8 boardSeat /*= -1*/)
 {
     uint32 mask = UNIT_MASK_SUMMON;
     if (properties)
@@ -2335,11 +2410,19 @@ TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropert
 
     summon->SetVisibleBySummonerOnly(visibleBySummonerOnly);
 
+    // Before AddToMap: the create block it builds is what seats the passenger without a boarding animation.
+    if (boardOn)
+        summon->EnterVehicleBeforeCreate(boardOn, boardSeat);
+
     bool summonerHasTransport = summoner && summoner->GetTransport();
     bool summonerIsVehicle = summoner && summoner->IsUnit() && summoner->ToUnit()->IsVehicle();
     bool checkTransport = summon->GetOwnerGUID().IsPlayer() || (summonerHasTransport && !summonerIsVehicle);
     if (!AddToMap(summon->ToCreature(), checkTransport))
     {
+        // Release the seat again, so the vehicle keeps no passenger that never made it.
+        if (boardOn)
+            summon->_ExitVehicle();
+
         delete summon;
         return nullptr;
     }
@@ -2385,7 +2468,7 @@ void Map::SummonGameObjectGroup(uint8 group, std::list<GameObject*>* list /*= nu
                 list->push_back(go);
 }
 
-TempSummon* WorldObject::SummonCreature(uint32 id, float x, float y, float z, float ang, TempSummonType spwtype, uint32 despwtime, SummonPropertiesEntry const* properties, bool visibleBySummonerOnly)
+TempSummon* WorldObject::SummonCreature(uint32 id, float x, float y, float z, float ang, TempSummonType spwtype, uint32 despwtime, SummonPropertiesEntry const* properties, bool visibleBySummonerOnly, Vehicle* boardOn, int8 boardSeat)
 {
     if (!x && !y && !z)
     {
@@ -2394,7 +2477,7 @@ TempSummon* WorldObject::SummonCreature(uint32 id, float x, float y, float z, fl
     }
     Position pos;
     pos.Relocate(x, y, z, ang);
-    return SummonCreature(id, pos, spwtype, despwtime, 0, properties, visibleBySummonerOnly);
+    return SummonCreature(id, pos, spwtype, despwtime, 0, properties, visibleBySummonerOnly, boardOn, boardSeat);
 }
 
 GameObject* Map::SummonGameObject(uint32 entry, float x, float y, float z, float ang, float rotation0, float rotation1, float rotation2, float rotation3, uint32 respawnTime, bool checkTransport)
@@ -2450,11 +2533,11 @@ void WorldObject::ClearZoneScript()
     m_zoneScript = nullptr;
 }
 
-TempSummon* WorldObject::SummonCreature(uint32 entry, Position const& pos, TempSummonType spwtype, uint32 duration, uint32  /*vehId*/, SummonPropertiesEntry const* properties, bool visibleBySummonerOnly /*= false*/) const
+TempSummon* WorldObject::SummonCreature(uint32 entry, Position const& pos, TempSummonType spwtype, uint32 duration, uint32  /*vehId*/, SummonPropertiesEntry const* properties, bool visibleBySummonerOnly /*= false*/, Vehicle* boardOn /*= nullptr*/, int8 boardSeat /*= -1*/) const
 {
     if (Map* map = FindMap())
     {
-        if (TempSummon* summon = map->SummonCreature(entry, pos, properties, duration, (WorldObject*)this, 0, 0, visibleBySummonerOnly))
+        if (TempSummon* summon = map->SummonCreature(entry, pos, properties, duration, (WorldObject*)this, 0, 0, visibleBySummonerOnly, boardOn, boardSeat))
         {
             summon->SetTempSummonType(spwtype);
             return summon;
@@ -3067,6 +3150,9 @@ void WorldObject::DestroyForVisiblePlayers()
         // Clean up visibility references now
         itr = GetObjectVisibilityContainer().UnlinkVisibilityFromWorldObject(player, itr);
     }
+
+    if (visiblePlayerMap.empty() && visiblePlayerMap.bucket_count() > 0)
+        visiblePlayerMap.rehash(0);
 }
 
 void WorldObject::UpdateObjectVisibility(bool /*forced*/, bool /*fromUpdate*/)
@@ -3124,9 +3210,10 @@ void WorldObject::GetCreaturesWithEntryInRange(std::list<Creature*>& creatureLis
     Cell::VisitObjects(this, searcher, radius);
 }
 
-void WorldObject::AddToObjectUpdate()
+bool WorldObject::AddToObjectUpdate()
 {
     GetMap()->AddUpdateObject(this);
+    return true;
 }
 
 void WorldObject::RemoveFromObjectUpdate()
@@ -3559,7 +3646,7 @@ SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* sp
     Unit const* unitCaster = ToUnit();
 
     // vehicles cant miss
-    if (unitCaster && unitCaster->IsVehicle())
+    if (unitCaster && unitCaster->IsCreature() && unitCaster->IsVehicle())
         return SPELL_MISS_NONE;
 
     // Spells with SPELL_ATTR3_ALWAYS_HIT will additionally fully ignore
@@ -3738,6 +3825,9 @@ SpellMissInfo WorldObject::SpellHitResult(Unit* victim, SpellInfo const* spell, 
         }
     }
 
+    if (spell->IsWandAutoAttack())
+        return MeleeSpellHitResult(victim, spell);
+
     switch (spell->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_RANGED:
@@ -3817,6 +3907,9 @@ SpellMissInfo WorldObject::SpellHitResult(Unit* victim, Spell const* spell, bool
         }
     }
 
+    if (spellInfo->IsWandAutoAttack())
+        return MeleeSpellHitResult(victim, spellInfo);
+
     switch (spellInfo->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_RANGED:
@@ -3866,6 +3959,30 @@ void WorldObject::SendSpellMiss(Unit* target, uint32 spellID, SpellMissInfo miss
     SendMessageToSet(&data, true);
 }
 
+void WorldObject::SendTriggeredSpellMiss(Unit* target, uint32 spellID, SpellMissInfo missInfo)
+{
+    // The client logs a miss in SMSG_SPELL_GO as SPELL_MISSED, but one in SMSG_SPELLLOGMISS as DAMAGE_SHIELD_MISSED
+    uint32 castFlags = CAST_FLAG_PENDING | CAST_FLAG_UNKNOWN_9 | CAST_FLAG_UNKNOWN_10 | CAST_FLAG_PROCESS_MISSES_FIRST;
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
+    if (spellInfo && spellInfo->HasAttribute(SPELL_ATTR2_IGNORE_LINE_OF_SIGHT))
+        castFlags |= CAST_FLAG_UNKNOWN_4;
+
+    WorldPacket data(SMSG_SPELL_GO, 9 + 9 + 1 + 4 + 4 + 4 + 1 + 1 + 8 + 1 + 4 + 9);
+    data << GetPackGUID();
+    data << GetPackGUID();
+    data << uint8(0);                                       // cast count
+    data << uint32(spellID);
+    data << uint32(castFlags);
+    data << uint32(GameTime::GetGameTimeMS().count());
+    data << uint8(0);                                       // hit count
+    data << uint8(1);                                       // miss count
+    data << target->GetGUID();
+    data << uint8(missInfo);
+    data << uint32(TARGET_FLAG_UNIT);
+    data << target->GetPackGUID();
+    SendMessageToSet(&data, true);
+}
+
 void WorldObject::SendSpellNonMeleeDamageLog(Unit* target, SpellInfo const* spellInfo, uint32 damage, SpellSchoolMask schoolMask, uint32 absorb, uint32 resist)
 {
     // in cheat mode swap absorb with damage, this way damage stays visible while the hp bar will not drop
@@ -3885,7 +4002,7 @@ void WorldObject::SendSpellNonMeleeDamageLog(Unit* target, SpellInfo const* spel
     data << uint8(schoolMask);
     data << uint32(absorb);
     data << uint32(resist);
-    data << uint8(0);  // physicalLog - 0: target suffers x school damage from caster's spell
+    data << uint8(0);  // periodic
     data << uint8(0);  // unused
     data << uint32(0); // blocked
     data << uint32(0); // HitInfo
@@ -4005,7 +4122,7 @@ float WorldObject::GetSpellMaxRangeForTarget(Unit const* target, SpellInfo const
     if (!target)
         return spellInfo->GetMaxRange(true);
 
-    return spellInfo->GetMaxRange(!IsHostileTo(target));
+    return spellInfo->GetMaxRange(IsValidAssistTarget(target));
 }
 
 float WorldObject::GetSpellMinRangeForTarget(Unit const* target, SpellInfo const* spellInfo) const
@@ -4021,7 +4138,7 @@ float WorldObject::GetSpellMinRangeForTarget(Unit const* target, SpellInfo const
     if (spellInfo->RangeEntry->RangeMin[1] == spellInfo->RangeEntry->RangeMin[0])
         return spellInfo->GetMinRange();
 
-    return spellInfo->GetMinRange(!IsHostileTo(target));
+    return spellInfo->GetMinRange(IsValidAssistTarget(target));
 }
 
 bool WorldObject::IsHostileTo(WorldObject const* target) const
@@ -4050,8 +4167,15 @@ bool WorldObject::IsValidAttackTarget(WorldObject const* target, SpellInfo const
     if (Unit* owner = GetCharmerOrOwnerUnit())
         return unitTarget && owner->_IsValidAttackTarget(unitTarget, bySpell, this);
 
-    // ownerless world object: faction reaction decides
-    return unitTarget && IsHostileTo(unitTarget);
+    if (!unitTarget)
+        return false;
+
+    // ownerless world object: a creature needs a hostile side, a player only needs neither side friendly,
+    // so faction 0 traps (no faction template, always neutral) still hit players
+    if (!unitTarget->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED))
+        return IsHostileTo(unitTarget) || unitTarget->IsHostileTo(this);
+
+    return !IsFriendlyTo(unitTarget) && !unitTarget->IsFriendlyTo(this);
 }
 
 bool WorldObject::IsValidAssistTarget(WorldObject const* target, SpellInfo const* bySpell /*= nullptr*/) const
@@ -4075,9 +4199,39 @@ bool WorldObject::IsValidAssistTarget(WorldObject const* target, SpellInfo const
 
 Unit* WorldObject::GetMagicHitRedirectTarget(Unit* victim, SpellInfo const* spellInfo)
 {
-    // non-Unit casters cannot have their spells redirected
-    if (Unit* unitSelf = ToUnit())
-        return unitSelf->GetMagicHitRedirectTarget(victim, spellInfo);
+    if (!spellInfo->CanBeRedirectedBySpellMagnet())
+        return victim;
+
+    for (AuraEffect* auraEffect : victim->GetAuraEffectsByType(SPELL_AURA_SPELL_MAGNET))
+    {
+        if (Unit* magnet = auraEffect->GetBase()->GetUnitOwner())
+            if (spellInfo->CheckExplicitTarget(this, magnet) == SPELL_CAST_OK
+                    && IsValidAttackTarget(magnet, spellInfo))
+            {
+                // Flight time is unavailable during target selection, so use a short queue delay for the charge drop.
+                magnet->m_Events.AddEvent(new RedirectSpellEvent(*magnet, victim->GetGUID(), auraEffect),
+                    magnet->m_Events.CalculateQueueTime(100));
+
+                if (magnet->IsTotem())
+                {
+                    uint64 queueTime = magnet->m_Events.CalculateQueueTime(100);
+                    if (spellInfo->Speed > 0.0f) // a bit later than the hit, the missile doesn't hit a dead totem
+                        queueTime = magnet->m_Events.CalculateTime(
+                            Spell::CalculateMissileFlightTime(GetExactDist(magnet), spellInfo->Speed) + 100);
+
+                    magnet->m_Events.AddEvent(new KillMagnetEvent(*magnet), queueTime);
+                }
+
+                return magnet;
+            }
+    }
+
+    if (Unit* attacker = ToUnit())
+        if (Unit* magnet = sScriptMgr->SpellMagnetTarget(attacker, victim, spellInfo))
+            if (magnet->IsAlive() && IsInMap(magnet) && InSamePhase(magnet) &&
+                spellInfo->CheckExplicitTarget(this, magnet) == SPELL_CAST_OK &&
+                IsValidAttackTarget(magnet, spellInfo) && IsWithinLOSInMap(magnet))
+                return magnet;
 
     return victim;
 }

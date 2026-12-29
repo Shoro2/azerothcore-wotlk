@@ -31,12 +31,14 @@
 #include <atomic>
 #include <list>
 #include <map>
+#include <memory>
 #include <unordered_map>
 
 class Object;
 class WorldPacket;
 class WorldSocket;
 class SystemMgr;
+class WorldConfig;
 
 struct Realm;
 
@@ -65,7 +67,6 @@ enum WorldTimers
     WUPDATE_MAILBOXQUEUE,
     WUPDATE_PINGDB,
     WUPDATE_5_SECS,
-    WUPDATE_WHO_LIST,
     WUPDATE_COUNT
 };
 
@@ -130,6 +131,13 @@ struct PetitionData
 {
 };
 
+struct SessionOutcome
+{
+    SessionShutdownType Type = SHUTDOWN_TYPE_UNKNOWN;
+    uint8 ExitCode = SHUTDOWN_EXIT_CODE;
+    std::string Reason;
+};
+
 /// The World
 class World: public IWorld
 {
@@ -169,11 +177,7 @@ public:
     [[nodiscard]] Seconds GetNextRandomBGResetTime() const override { return _nextRandomBGReset; }
 
     /// Get the maximum skill level a player can reach
-    [[nodiscard]] uint16 GetConfigMaxSkillValue() const override
-    {
-        uint16 lvl = uint16(getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
-        return lvl > 60 ? 300 + ((lvl - 60) * 75) / 10 : lvl * 5;
-    }
+    [[nodiscard]] uint16 GetConfigMaxSkillValue() const override;
 
     void SetInitialWorldSettings() override;
     void LoadConfigSettings(bool reload = false) override;
@@ -185,8 +189,13 @@ public:
     void ShutdownCancel() override;
     void ShutdownMsg(bool show = false, Player* player = nullptr, std::string const& reason = std::string()) override;
     static uint8 GetExitCode() { return _exitCode; }
-    static void StopNow(uint8 exitcode) { _stopEvent = true; _exitCode = exitcode; }
+    static void StopNow(uint8 exitcode) { _stoppedByStopNow = true; _stopEvent = true; _exitCode = exitcode; }
     static bool IsStopped() { return _stopEvent; }
+
+    /// Records how this session ended in `uptime`; `finished` marks the shutdown as complete (not a crash)
+    void SaveSessionEnd(bool finished) override;
+    [[nodiscard]] Optional<PreviousSessionInfo> const& GetPreviousSessionInfo() const override { return _previousSession; }
+    [[nodiscard]] uint32 GetLifetimeMaxPlayerCount() const override;
 
     void Update(uint32 diff) override;
 
@@ -246,6 +255,7 @@ public:
 protected:
     void _UpdateGameTime();
     bool RescheduleShutdownForWintergrasp();
+    void LoadPreviousSessionInfo();
     // callback for UpdateRealmCharacters
     void _UpdateRealmCharCount(PreparedQueryResult resultCharCount,uint32 accountId);
 
@@ -265,13 +275,19 @@ protected:
     SQLQueryHolderCallback& AddQueryHolderCallback(SQLQueryHolderCallback&& callback) override;
 
 private:
-    WorldConfig _worldConfig;
+    std::unique_ptr<WorldConfig> _worldConfig;
 
     static std::atomic_long _stopEvent;
-    static uint8 _exitCode;
+    static std::atomic<uint8> _exitCode;
+    // Set by StopNow, whose exit code replaces any scheduled shutdown's, so the scheduled details no longer apply
+    static std::atomic<bool> _stoppedByStopNow;
     uint32 _shutdownTimer;
     uint32 _shutdownMask;
     std::string _shutdownReason;
+
+    Optional<PreviousSessionInfo> _previousSession;
+    uint32 _lifetimeMaxPlayerCount;
+    Optional<SessionOutcome> _sessionOutcome;
 
     uint32 _cleaningFlags;
 

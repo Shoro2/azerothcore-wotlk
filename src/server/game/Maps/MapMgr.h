@@ -27,6 +27,7 @@
 #include "Timer.h"
 #include "WorldTier.h"
 
+class CharCreateRulesTest;
 class Transport;
 class StaticTransport;
 class MotionTransport;
@@ -34,6 +35,8 @@ struct TransportCreatureProto;
 
 class MapMgr
 {
+    friend class CharCreateRulesTest;
+
 public:
     static MapMgr* instance();
 

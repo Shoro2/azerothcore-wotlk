@@ -22,8 +22,8 @@
 #include "Object.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
-#include <boost/container/flat_set.hpp>
 #include "Util.h"
+#include <boost/container/flat_set.hpp>
 
 class Unit;
 class Player;
@@ -183,7 +183,7 @@ enum SpellCustomAttributes
     SPELL_ATTR0_CU_DONT_BREAK_STEALTH            = 0x00000040,
     SPELL_ATTR0_CU_NO_PVP_FLAG                   = 0x00000080,
     SPELL_ATTR0_CU_DIRECT_DAMAGE                 = 0x00000100,
-    SPELL_ATTR0_CU_CHARGE                        = 0x00000200,
+    SPELL_ATTR0_CU_IGNORE_BINARY                 = 0x00000200,
     SPELL_ATTR0_CU_PICKPOCKET                    = 0x00000400,
     SPELL_ATTR0_CU_IGNORE_EVADE                  = 0x00000800,
     SPELL_ATTR0_CU_NEGATIVE_EFF0                 = 0x00001000,
@@ -428,10 +428,15 @@ public:
     flag96 SpellFamilyFlags;
     uint32 DmgClass;
     uint32 PreventionType;
+    uint32 MinFactionId;
+    uint32 MinReputation;
     int32  AreaGroupId;
     uint32 SchoolMask;
     std::array<SpellEffectInfo, MAX_SPELL_EFFECTS> Effects;
     uint32 ExplicitTargetMask;
+private:
+    bool _hasSpellGroup;
+public:
     SpellChainNode const* ChainEntry;
 
     // Mine
@@ -502,12 +507,16 @@ public:
     bool CanBeUsedInCombat() const;
     bool IsPositive() const;
     bool IsPositiveEffect(uint8 effIndex) const;
-    bool IsChanneled() const;
+    [[nodiscard]] bool IsChanneled() const
+    {
+        return (AttributesEx & (SPELL_ATTR1_IS_CHANNELED | SPELL_ATTR1_IS_SELF_CHANNELED)) != 0;
+    }
     [[nodiscard]] bool IsActionAllowedChannel() const;
     bool NeedsComboPoints() const;
     bool IsBreakingStealth() const;
     bool IsRangedWeaponSpell() const;
     bool IsAutoRepeatRangedSpell() const;
+    bool IsWandAutoAttack() const;
     bool HasInitialAggro() const;
 
     [[nodiscard]] bool IsAffected(uint32 familyName, flag96 const& familyFlags) const;
@@ -527,8 +536,10 @@ public:
     bool IsAuraExclusiveBySpecificPerCasterWith(SpellInfo const* spellInfo) const;
 
     SpellCastResult CheckShapeshift(uint32 form) const;
+    [[nodiscard]] bool IsAllowedInVehicleSeat(VehicleSeatEntry const* seat) const; // for the own spells of a player
     SpellCastResult CheckLocation(uint32 map_id, uint32 zone_id, uint32 area_id, Player* player = nullptr, bool strict = true) const;
-    SpellCastResult CheckTarget(WorldObject const* caster, WorldObject const* target, bool implicit = true) const;
+    SpellCastResult CheckTarget(WorldObject const* caster, WorldObject const* target, bool implicit = true,
+        Unit const* originalCaster = nullptr) const;
     SpellCastResult CheckExplicitTarget(WorldObject const* caster, WorldObject const* target, Item const* itemTarget = nullptr) const;
     bool CheckTargetCreatureType(Unit const* target) const;
 
@@ -573,6 +584,7 @@ public:
     bool IsRankOf(SpellInfo const* spellInfo) const;
     bool IsDifferentRankOf(SpellInfo const* spellInfo) const;
     bool IsHighRankOf(SpellInfo const* spellInfo) const;
+    [[nodiscard]] bool HasSpellGroup() const { return _hasSpellGroup; }
 
     std::array<SpellEffectInfo, MAX_SPELL_EFFECTS> const& GetEffects() const { return Effects; }
     SpellEffectInfo const& GetEffect(SpellEffIndex index) const { ASSERT(index < Effects.size()); return Effects[index]; }

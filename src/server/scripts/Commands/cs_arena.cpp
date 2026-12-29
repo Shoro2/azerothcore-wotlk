@@ -18,6 +18,7 @@
 #include "ArenaSeasonMgr.h"
 #include "ArenaTeamFilter.h"
 #include "ArenaTeamMgr.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Player.h"
@@ -135,7 +136,7 @@ public:
 
         if (sArenaTeamMgr->GetArenaTeamByName(newName))
         {
-            handler->SendErrorMessage(LANG_ARENA_ERROR_NAME_EXISTS, oldName);
+            handler->SendErrorMessage(LANG_ARENA_ERROR_NAME_EXISTS, newName);
             return false;
         }
 

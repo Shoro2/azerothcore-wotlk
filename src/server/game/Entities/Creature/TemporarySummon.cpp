@@ -23,6 +23,7 @@
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "TotemPackets.h"
 
 TempSummon::TempSummon(SummonPropertiesEntry const* properties, ObjectGuid owner) :
     Creature(), m_Properties(properties), m_type(TEMPSUMMON_MANUAL_DESPAWN),
@@ -233,6 +234,10 @@ void TempSummon::InitStats(uint32 duration)
     {
         if (uint32 slot = m_Properties->Slot)
         {
+            // a totem reports itself, with the duration it really uses
+            if (owner->IsPlayer() && slot >= SUMMON_SLOT_TOTEM_FIRE && slot < MAX_TOTEM_SLOT && !IsTotem())
+                SendTotemCreated(owner->ToPlayer(), duration);
+
             if (owner->m_SummonSlot[slot] && owner->m_SummonSlot[slot] != GetGUID())
             {
                 Creature* oldSummon = GetMap()->GetCreature(owner->m_SummonSlot[slot]);
@@ -252,6 +257,26 @@ void TempSummon::InitStats(uint32 duration)
     }
     else if (IsVehicle() && owner) // properties should be vehicle
         SetFaction(owner->GetFaction());
+}
+
+// The client shows every summon in a totem slot on its totem frame, such as a death knight's ghoul. It needs the packet
+// before the summon is added to the world and before the old summon of the slot is removed.
+void TempSummon::SendTotemCreated(Player* owner, uint32 duration) const
+{
+    // Non-totem creatures (e.g. Cultist tentacles) also use totem summon slots for the
+    // one-per-slot rule, but announcing them as totems puts them in the client's totem bar,
+    // where it colours their plate as an enemy totem.
+    // FL: the announcement is withheld only for the Ascension classes; whatever a stock-class
+    // player summons into a totem slot is announced as in the original.
+    if (GetCreatureType() != CREATURE_TYPE_TOTEM && IsAscensionClass(owner->getClass()))
+        return;
+
+    WorldPackets::Totem::TotemCreated data;
+    data.Totem = GetGUID();
+    data.Slot = m_Properties->Slot - SUMMON_SLOT_TOTEM_FIRE;
+    data.Duration = duration;
+    data.SpellID = GetUInt32Value(UNIT_CREATED_BY_SPELL);
+    owner->SendDirectMessage(data.Write());
 }
 
 void TempSummon::InitSummon()
@@ -395,7 +420,12 @@ void Minion::RemoveFromWorld()
         return;
 
     if (Unit* owner = GetOwner())
+    {
+        // the autocast state the player chose has to outlive the summon, so record it while it still exists
+        SavePetAutocast(owner->ToPlayer(), this);
+
         owner->SetMinion(this, false);
+    }
 
     TempSummon::RemoveFromWorld();
 }
@@ -415,14 +445,29 @@ void Minion::setDeathState(DeathState s, bool despawn)
     Creature::setDeathState(s, despawn);
     if (s == DeathState::JustDied && IsGuardianPet())
         if (Unit* owner = GetOwner())
-            if (owner->IsPlayer() && owner->GetMinionGUID() == GetGUID())
-                for (Unit::ControlSet::const_iterator itr = owner->m_Controlled.begin(); itr != owner->m_Controlled.end(); ++itr)
-                    if ((*itr)->IsAlive() && (*itr)->GetEntry() == GetEntry())
+            if (Player* player = owner->ToPlayer())
+            {
+                if (player->GetMinionGUID() == GetGUID())
+                {
+                    for (Unit* controlled : player->m_Controlled)
                     {
-                        owner->SetMinionGUID((*itr)->GetGUID());
-                        owner->SetPetGUID((*itr)->GetGUID());
-                        owner->ToPlayer()->CharmSpellInitialize();
+                        if (controlled->IsAlive() && controlled->GetEntry() == GetEntry())
+                        {
+                            player->SetMinionGUID(controlled->GetGUID());
+                            player->SetPetGUID(controlled->GetGUID());
+                            if (!player->GetCharmGUID())
+                                player->CharmSpellInitialize();
+
+                            break;
+                        }
                     }
+                }
+                else if (!player->GetCharmGUID() && HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+                {
+                    if (Unit* first = player->GetFirstControlled(); first && first->GetEntry() == GetEntry())
+                        player->SendPetGUIDs();
+                }
+            }
 }
 
 std::string Minion::GetDebugInfo() const
@@ -453,7 +498,10 @@ void Guardian::InitStats(uint32 duration)
         InitStatsForLevel(m_owner->GetLevel());
 
         if (m_owner->IsPlayer() && HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+        {
             m_charmInfo->InitCharmCreateSpells();
+            ApplySavedPetAutocast(m_owner->ToPlayer(), this);
+        }
     }
 
     SetReactState(REACT_AGGRESSIVE);
@@ -463,11 +511,15 @@ void Guardian::InitSummon()
 {
     TempSummon::InitSummon();
 
-    if (Unit* m_owner = GetOwner())
+    if (Unit* owner = GetOwner())
     {
-        if (m_owner->IsPlayer() && m_owner->GetMinionGUID() == GetGUID() && !m_owner->GetCharmGUID())
+        if (Player* player = owner->ToPlayer(); player && !player->GetCharmGUID())
         {
-            m_owner->ToPlayer()->CharmSpellInitialize();
+            if (player->GetMinionGUID() == GetGUID())
+                player->CharmSpellInitialize();
+            else if (HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+                if (Unit* first = player->GetFirstControlled(); first && first->GetEntry() == GetEntry())
+                    player->SendPetGUIDs();
         }
     }
 }

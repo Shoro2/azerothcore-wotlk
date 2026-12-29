@@ -323,6 +323,8 @@ struct BattlegroundEYScore final : public BattlegroundScore
 {
     friend class BattlegroundEY;
 
+    [[nodiscard]] uint32 GetFlagCaptures() const { return FlagCaptures; }
+
 protected:
     BattlegroundEYScore(ObjectGuid playerGuid) : BattlegroundScore(playerGuid) { }
 
@@ -399,6 +401,7 @@ private:
 
     /* Scorekeeping */
     void AddPoints(TeamId teamId, uint32 points);
+    void CheckVictory();
 
 public:
     struct CapturePointInfo

@@ -24,7 +24,6 @@
 #include "ScriptedEscortAI.h"
 #include "ScriptedGossip.h"
 #include "SpellInfo.h"
-#include "WorldStateDefines.h"
 
 enum Says
 {
@@ -408,8 +407,20 @@ public:
         void SendNextWave(uint32 entry);
         void SpawnTimeRift();
 
+        // Despawning an engaged boss skips its evade, which would leave its state IN_PROGRESS
+        void ResetEngagedBosses()
+        {
+            if (!pInstance)
+                return;
+
+            for (uint32 bossId = BOSS_MEATHOOK; bossId <= BOSS_MAL_GANIS; ++bossId)
+                if (pInstance->GetBossState(bossId) == IN_PROGRESS)
+                    pInstance->SetBossState(bossId, NOT_STARTED);
+        }
+
         void JustDied(Unit*) override
         {
+            ResetEngagedBosses();
             summons.DespawnAll();
             RemoveEscortState(STATE_ESCORT_ESCORTING);
             if (pInstance)
@@ -516,6 +527,7 @@ public:
         {
             actionEvents.Reset();
             combatEvents.Reset();
+            ResetEngagedBosses();
             summons.DespawnAll();
             eventInRun = false;
             waveGroupId = 0;
@@ -945,7 +957,7 @@ public:
                         break;
                     case EVENT_ACTION_PHASE2+9:
                         if (pInstance)
-                            pInstance->DoUpdateWorldState(WORLD_STATE_CULLING_OF_STRATHOLME_WAVE_COUNT, 0);
+                            pInstance->SetData(DATA_WAVE_COUNT, 0);
 
                         Talk(SAY_PHASE210);
                         eventInRun = false;
@@ -1289,7 +1301,7 @@ void npc_arthas::npc_arthasAI::ReorderInstance(uint32 data)
             else // if (data == COS_PROGRESS_KILLED_SALRAMM)
             {
                 if (pInstance)
-                    pInstance->DoUpdateWorldState(WORLD_STATE_CULLING_OF_STRATHOLME_WAVE_COUNT, 10);
+                    pInstance->SetData(DATA_WAVE_COUNT, 10);
                 DoAction(ACTION_KILLED_SALRAMM);
             }
             break;
@@ -1346,7 +1358,7 @@ void npc_arthas::npc_arthasAI::SendNextWave(uint32 entry)
         else
             SummonNextWave();
 
-        pInstance->DoUpdateWorldState(WORLD_STATE_CULLING_OF_STRATHOLME_WAVE_COUNT, waveGroupId + 1);
+        pInstance->SetData(DATA_WAVE_COUNT, waveGroupId + 1);
     }
 }
 

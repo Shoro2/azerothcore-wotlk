@@ -53,8 +53,8 @@
 #include "GridNotifiersImpl.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
-#include "InstanceSaveMgr.h"
 #include "IPLocation.h"
+#include "InstanceSaveMgr.h"
 #include "ItemEnchantmentMgr.h"
 #include "LFGMgr.h"
 #include "Language.h"
@@ -82,8 +82,8 @@
 #include "SkillExtraItems.h"
 #include "SmartAI.h"
 #include "SpellMgr.h"
-#include "TaskScheduler.h"
 #include "TC9Sidecar.h"
+#include "TaskScheduler.h"
 #include "TicketMgr.h"
 #include "Transport.h"
 #include "TransportMgr.h"
@@ -96,6 +96,7 @@
 #include "WaypointMovementGenerator.h"
 #include "WeatherMgr.h"
 #include "WhoListCacheMgr.h"
+#include "WorldConfig.h"
 #include "WorldGlobals.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -105,9 +106,11 @@
 #include "WorldTierMgr.h"
 #include <boost/asio/ip/address.hpp>
 #include <cmath>
+#include <ctime>
 
 std::atomic_long World::_stopEvent = false;
-uint8 World::_exitCode = SHUTDOWN_EXIT_CODE;
+std::atomic<uint8> World::_exitCode = SHUTDOWN_EXIT_CODE;
+std::atomic<bool> World::_stoppedByStopNow = false;
 uint32 World::m_worldLoopCounter = 0;
 
 float World::_maxVisibleDistanceOnContinents = DEFAULT_VISIBILITY_DISTANCE;
@@ -117,12 +120,13 @@ float World::_maxVisibleDistanceInBGArenas   = DEFAULT_VISIBILITY_BGARENAS;
 Realm realm;
 
 /// World constructor
-World::World()
+World::World() : _worldConfig(std::make_unique<WorldConfig>())
 {
     _allowedSecurityLevel = SEC_PLAYER;
     _allowMovement = true;
     _shutdownMask = 0;
     _shutdownTimer = 0;
+    _lifetimeMaxPlayerCount = 0;
     _nextDailyQuestReset = 0s;
     _nextWeeklyQuestReset = 0s;
     _nextMonthlyQuestReset = 0s;
@@ -130,6 +134,7 @@ World::World()
     _nextCalendarOldEventsDeletionTime = 0s;
     _nextGuildReset = 0s;
     _defaultDbcLocale = LOCALE_enUS;
+    _availableDbcLocaleMask = 0;
     _mail_expire_check_timer = 0s;
     _isClosed = false;
     _cleaningFlags = 0;
@@ -191,13 +196,9 @@ void World::LoadConfigSettings(bool reload)
     ///- Read the player limit from the config file
     sWorldSessionMgr->SetPlayerAmountLimit(sConfigMgr->GetOption<int32>("PlayerLimit", 1000));
 
-    _worldConfig.Initialize(reload);
+    _worldConfig->Initialize(reload);
 
-    for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
-        playerBaseMoveSpeed[i] = baseMoveSpeed[i] * getRate(RATE_MOVESPEED_PLAYER);
-
-    for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
-        baseMoveSpeed[i] *= getRate(RATE_MOVESPEED_NPC);
+    ApplyMoveSpeedRates(getRate(RATE_MOVESPEED_NPC), getRate(RATE_MOVESPEED_PLAYER));
 
     if (reload)
     {
@@ -215,7 +216,7 @@ void World::LoadConfigSettings(bool reload)
 
     if (getIntConfig(CONFIG_CLIENTCACHE_VERSION) == 0)
     {
-        _worldConfig.OverwriteConfigValue<uint32>(CONFIG_CLIENTCACHE_VERSION, _dbClientCacheVersion);
+        _worldConfig->OverwriteConfigValue<uint32>(CONFIG_CLIENTCACHE_VERSION, _dbClientCacheVersion);
         LOG_INFO("server.loading", "Client cache version set to: {}", _dbClientCacheVersion);
     }
 
@@ -591,6 +592,9 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading Gameobject Data...");
     sObjectMgr->LoadGameobjects();
 
+    LOG_INFO("server.loading", "Loading Spawn Entries...");
+    sObjectMgr->LoadSpawnEntries();                                // must be after LoadCreatures(), LoadGameobjects()
+
     LOG_INFO("server.loading", "Loading Spawn Group Data...");
     sObjectMgr->LoadSpawnGroups();                                 // must be after LoadCreatures() and LoadGameobjects()
 
@@ -693,6 +697,9 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading Enchant Custom Attributes...");
     sSpellMgr->LoadEnchantCustomAttr();
 
+    LOG_INFO("server.loading", "Loading Use Spell Enchantment Spells...");
+    sSpellMgr->LoadUseSpellEnchantmentSpells();
+
     LOG_INFO("server.loading", "Loading linked Spells...");
     sSpellMgr->LoadSpellLinked();
 
@@ -763,11 +770,11 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading Reserved Names...");
     sObjectMgr->LoadReservedPlayerNamesDB();
-    sObjectMgr->LoadReservedPlayerNamesDBC(); // Needs to be after LoadReservedPlayerNamesDB()
+    sObjectMgr->LoadReservedPlayerNamesDBC();
 
     LOG_INFO("server.loading", "Loading Profanity Names...");
     sObjectMgr->LoadProfanityNamesFromDB();
-    sObjectMgr->LoadProfanityNamesFromDBC(); // Needs to be after LoadProfanityNamesFromDB()
+    sObjectMgr->LoadProfanityNamesFromDBC();
 
     LOG_INFO("server.loading", "Loading Chat Filter...");
     sObjectMgr->LoadChatFilter();
@@ -902,11 +909,21 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Initialize Game Time and Timers");
     LOG_INFO("server.loading", " ");
 
-    LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_INS_UPTIME);
-    stmt->SetData(0, realm.Id.Realm);
-    stmt->SetData(1, uint32(GameTime::GetStartTime().count()));
-    stmt->SetData(2, GitRevision::GetFullVersion());
-    LoginDatabase.Execute(stmt);
+    // A dry run exits below without unwinding main(), so its row would never be marked as cleanly ended
+    if (!sConfigMgr->isDryRun())
+    {
+        // Must run before this session's row is inserted. Cluster nodes share the realm id, so the newest
+        // row may be another node's live session. The sidecar isn't initialized yet, so read the config.
+        if (!sConfigMgr->GetOption<bool>("Cluster.Enabled", false))
+            LoadPreviousSessionInfo();
+
+        LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_INS_UPTIME);
+        stmt->SetData(0, realm.Id.Realm);
+        stmt->SetData(1, uint32(GameTime::GetStartTime().count()));
+        stmt->SetData(2, GitRevision::GetFullVersion());
+        // Synchronous so it can't land after the shutdown UPDATEs, which run on the synchronous connection
+        LoginDatabase.DirectExecute(stmt);
+    }
 
     _timers[WUPDATE_UPTIME].SetInterval(getIntConfig(CONFIG_UPTIME_UPDATE)*MINUTE * IN_MILLISECONDS);
     //Update "uptime" table based on configuration entry in minutes.
@@ -919,8 +936,6 @@ void World::SetInitialWorldSettings()
 
     // our speed up
     _timers[WUPDATE_5_SECS].SetInterval(5 * IN_MILLISECONDS);
-
-    _timers[WUPDATE_WHO_LIST].SetInterval(5 * IN_MILLISECONDS); // update who list cache every 5 seconds
 
     _mail_expire_check_timer = GameTime::GetGameTime() + 6h;
 
@@ -1064,7 +1079,12 @@ void World::SetInitialWorldSettings()
 
     if (sConfigMgr->isDryRun())
     {
+        // exit() below skips the ordered teardown in main() (mapManagementHandle):
+        // OutdoorPvP holds raw Map pointers and must go before the maps
+        sBattlegroundMgr->DeleteAllBattlegrounds();
+        sOutdoorPvPMgr->Die();
         sMapMgr->UnloadAll();
+        sScriptMgr->OnAfterUnloadAllMaps();
 
         if (uint32 failed = DBUpdaterUtil::GetFailedUpdateCount())
         {
@@ -1093,7 +1113,7 @@ void World::DetectDBCLang()
     uint8 default_locale = TOTAL_LOCALES;
     for (uint8 i = default_locale - 1; i < TOTAL_LOCALES; --i) // -1 will be 255 due to uint8
     {
-        if (race->name[i][0] != '\0')                     // check by race names
+        if (IsLocaleRegistered(LocaleConstant(i)) && race->name[i][0] != '\0') // check by race names
         {
             default_locale = i;
             _availableDbcLocaleMask |= (1 << i);
@@ -1155,13 +1175,17 @@ void World::Update(uint32 diff)
         CharacterDatabase.Execute(stmt);
     }
 
-    ///- Update Who List Cache
-    if (_timers[WUPDATE_WHO_LIST].Passed())
+    auto refreshWhoListCacheIfNeeded = []()
     {
-        METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update who list"));
-        _timers[WUPDATE_WHO_LIST].Reset();
-        sWhoListCacheMgr->Update();
-    }
+        if (sWhoListCacheMgr->IsQueryRequested())
+        {
+            METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update who list"));
+            sWhoListCacheMgr->UpdateIfRequested(GameTime::Now());
+        }
+    };
+
+    ///- Lazily update Who List Cache only when queried and stale
+    refreshWhoListCacheIfNeeded();
 
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Check quest reset times"));
@@ -1243,10 +1267,19 @@ void World::Update(uint32 diff)
         sLFGMgr->Update(diff, 0); // pussywizard: remove obsolete stuff before finding compatibility during map update
     }
 
+    refreshWhoListCacheIfNeeded();
+
     {
         ///- Update objects when the timer has passed (maps, transport, creatures, ...)
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update maps"));
         sMapMgr->Update(diff);
+    }
+
+    sGroupMgr->ProcessPendingEndRolls();
+
+    {
+        METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update groups"));
+        sGroupMgr->Update(diff);
     }
 
     if (getBoolConfig(CONFIG_AUTOBROADCAST))
@@ -1377,6 +1410,12 @@ void World::Update(uint32 diff)
     }
 }
 
+uint16 World::GetConfigMaxSkillValue() const
+{
+    uint16 lvl = uint16(getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    return lvl > 60 ? 300 + ((lvl - 60) * 75) / 10 : lvl * 5;
+}
+
 // Internally uses setFloatConfig. Retained for backwards compatibility
 void World::setRate(ServerConfigs index, float value)
 {
@@ -1391,42 +1430,42 @@ float World::getRate(ServerConfigs index) const
 
 void World::setBoolConfig(ServerConfigs index, bool value)
 {
-    _worldConfig.OverwriteConfigValue<bool>(index, value);
+    _worldConfig->OverwriteConfigValue<bool>(index, value);
 }
 
 bool World::getBoolConfig(ServerConfigs index) const
 {
-    return _worldConfig.GetConfigValue<bool>(index);
+    return _worldConfig->GetConfigValue<bool>(index);
 }
 
 void World::setFloatConfig(ServerConfigs index, float value)
 {
-    _worldConfig.OverwriteConfigValue<float>(index, value);
+    _worldConfig->OverwriteConfigValue<float>(index, value);
 }
 
 float World::getFloatConfig(ServerConfigs index) const
 {
-    return _worldConfig.GetConfigValue<float>(index);
+    return _worldConfig->GetConfigValue<float>(index);
 }
 
 void World::setIntConfig(ServerConfigs index, uint32 value)
 {
-    _worldConfig.OverwriteConfigValue<uint32>(index, value);
+    _worldConfig->OverwriteConfigValue<uint32>(index, value);
 }
 
 uint32 World::getIntConfig(ServerConfigs index) const
 {
-    return _worldConfig.GetConfigValue<uint32>(index);
+    return _worldConfig->GetConfigValue<uint32>(index);
 }
 
 void World::setStringConfig(ServerConfigs index, std::string const& value)
 {
-    _worldConfig.OverwriteConfigValue<std::string>(index, value);
+    _worldConfig->OverwriteConfigValue<std::string>(index, value);
 }
 
 std::string_view World::getStringConfig(ServerConfigs index) const
 {
-    return _worldConfig.GetConfigValue(index);
+    return _worldConfig->GetConfigValue(index);
 }
 
 void World::ForceGameEventUpdate()
@@ -1642,6 +1681,78 @@ void World::ShutdownCancel()
     sScriptMgr->OnShutdownCancel();
 }
 
+void World::SaveSessionEnd(bool finished)
+{
+    // Fixed by the first call: main() has picked its exit code by the final call, and a later StopNow
+    // (e.g. the CLI thread failing its read during teardown) no longer reflects how the session ended
+    if (!_sessionOutcome)
+    {
+        SessionOutcome& outcome = _sessionOutcome.emplace();
+        outcome.ExitCode = _exitCode;
+
+        bool restartScheduled = false;
+        if (!_stoppedByStopNow)
+        {
+            restartScheduled = (_shutdownMask & SHUTDOWN_MASK_RESTART) != 0;
+            outcome.Reason = _shutdownReason;
+        }
+
+        outcome.Type = SHUTDOWN_TYPE_SHUTDOWN;
+        if (outcome.ExitCode == ERROR_EXIT_CODE)
+            outcome.Type = SHUTDOWN_TYPE_ERROR;
+        else if (outcome.ExitCode == RESTART_EXIT_CODE || restartScheduled)
+            outcome.Type = SHUTDOWN_TYPE_RESTART;
+
+        // Column limit; strict SQL mode rejects the whole UPDATE on overflow
+        utf8truncate(outcome.Reason, 255);
+    }
+
+    LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_UPD_UPTIME_SHUTDOWN);
+    stmt->SetData(0, uint32(GameTime::GetUptime().count()));
+    stmt->SetData(1, uint16(sWorldSessionMgr->GetMaxPlayerCount()));
+    if (finished)
+        stmt->SetData(2, uint32(std::time(nullptr)));
+    else
+        stmt->SetData(2);
+    stmt->SetData(3, uint8(_sessionOutcome->Type));
+    stmt->SetData(4, _sessionOutcome->ExitCode);
+    stmt->SetData(5, _sessionOutcome->Reason);
+    stmt->SetData(6, realm.Id.Realm);
+    stmt->SetData(7, uint32(GameTime::GetStartTime().count()));
+    LoginDatabase.DirectExecute(stmt);
+}
+
+void World::LoadPreviousSessionInfo()
+{
+    LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_SEL_UPTIME_PREVIOUS);
+    stmt->SetData(0, realm.Id.Realm);
+    PreparedQueryResult result = LoginDatabase.Query(stmt);
+    if (!result)
+        return;
+
+    Field* fields = result->Fetch();
+    PreviousSessionInfo& previous = _previousSession.emplace();
+    previous.StartTime = Seconds(fields[0].Get<uint32>());
+    previous.Uptime = Seconds(fields[1].Get<uint32>());
+    previous.Crashed = fields[2].IsNull();
+    previous.Type = SessionShutdownType(fields[3].Get<uint8>());
+    previous.Reason = fields[4].Get<std::string>();
+
+    if (previous.Crashed)
+        LOG_WARN("server.loading", "Previous session did not shut down cleanly. Last online {}.",
+            Acore::Time::TimeToTimestampStr(previous.StartTime + previous.Uptime));
+
+    stmt = LoginDatabase.GetPreparedStatement(LOGIN_SEL_UPTIME_MAXPLAYERS);
+    stmt->SetData(0, realm.Id.Realm);
+    if (PreparedQueryResult maxResult = LoginDatabase.Query(stmt))
+        _lifetimeMaxPlayerCount = (*maxResult)[0].Get<uint16>();
+}
+
+uint32 World::GetLifetimeMaxPlayerCount() const
+{
+    return std::max(_lifetimeMaxPlayerCount, sWorldSessionMgr->GetMaxPlayerCount());
+}
+
 // This handles the issued and queued CLI commands
 void World::ProcessCliCommands()
 {
@@ -1734,19 +1845,17 @@ void World::InitRandomBGResetTime()
 
 void World::InitCalendarOldEventsDeletionTime()
 {
-    Seconds currentDeletionTime = Seconds(sWorldState->getWorldState(WORLD_STATE_CUSTOM_DAILY_CALENDAR_DELETION_OLD_EVENTS_TIME));
-    Seconds nextDeletionTime = currentDeletionTime > 0s ? currentDeletionTime : Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, getIntConfig(CONFIG_CALENDAR_DELETE_OLD_EVENTS_HOUR)));
+    Seconds wstime = Seconds(sWorldState->getWorldState(WORLD_STATE_CUSTOM_DAILY_CALENDAR_DELETION_OLD_EVENTS_TIME));
+    _nextCalendarOldEventsDeletionTime = wstime > 0s ? wstime : Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, getIntConfig(CONFIG_CALENDAR_DELETE_OLD_EVENTS_HOUR)));
 
-    if (currentDeletionTime == 0s)
-    {
-        sWorldState->setWorldState(WORLD_STATE_CUSTOM_DAILY_CALENDAR_DELETION_OLD_EVENTS_TIME, nextDeletionTime.count());
-    }
+    if (wstime == 0s)
+        sWorldState->setWorldState(WORLD_STATE_CUSTOM_DAILY_CALENDAR_DELETION_OLD_EVENTS_TIME, _nextCalendarOldEventsDeletionTime.count());
 }
 
 void World::InitGuildResetTime()
 {
     Seconds wstime = Seconds(sWorldState->getWorldState(WORLD_STATE_CUSTOM_GUILD_DAILY_RESET_TIME));
-    _nextGuildReset = wstime > 0s ? wstime : Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, 6));
+    _nextGuildReset = wstime > 0s ? wstime : Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, getIntConfig(CONFIG_GUILD_RESET_HOUR)));
 
     if (wstime == 0s)
     {
@@ -1874,7 +1983,7 @@ void World::ResetGuildCap()
 {
     LOG_INFO("server.worldserver", "Guild Daily Cap reset.");
 
-    _nextGuildReset = Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, 6));
+    _nextGuildReset = Seconds(Acore::Time::GetNextTimeWithDayAndHour(-1, getIntConfig(CONFIG_GUILD_RESET_HOUR)));
     sWorldState->setWorldState(WORLD_STATE_CUSTOM_GUILD_DAILY_RESET_TIME, _nextGuildReset.count());
 
     sGuildMgr->ResetTimes();

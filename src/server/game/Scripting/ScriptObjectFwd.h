@@ -91,6 +91,7 @@ enum PetType : uint8;
 enum RollVote : uint8;
 enum ShutdownExitCode : uint8;
 enum ShutdownMask : uint8;
+enum WardenActions : uint8;
 enum WeaponAttackType : uint8;
 enum WeatherState : uint32;
 
@@ -121,6 +122,7 @@ struct ScalingStatValuesEntry;
 struct SpellModifier;
 struct TargetInfo;
 struct VendorItem;
+struct WardenCheck;
 struct SkillLineAbilityEntry;
 
 // Dynamic linking class

@@ -74,10 +74,11 @@ struct boss_ionar : public BossAI
     {
         _Reset();
         me->SetVisible(true);
+        me->SetControlled(false, UNIT_STATE_STUNNED);
 
         ScheduleHealthCheckEvent(50, [&] {
             DoCastSelf(SPELL_DISPERSE);
-        });
+        }, false);
     }
 
     void ScheduleEvents(bool spark)
@@ -90,9 +91,9 @@ struct boss_ionar : public BossAI
         events.RescheduleEvent(EVENT_STATIC_OVERLOAD, 6s, 12s, 0, 1);
     }
 
-    void JustEngagedWith(Unit*) override
+    void JustEngagedWith(Unit* who) override
     {
-        _JustEngagedWith();
+        _JustEngagedWith(who);
         Talk(SAY_AGGRO);
         ScheduleEvents(false);
     }
@@ -148,6 +149,7 @@ struct boss_ionar : public BossAI
             return;
 
         events.Update(diff);
+        scheduler.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;

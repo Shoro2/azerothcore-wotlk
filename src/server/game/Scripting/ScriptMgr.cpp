@@ -19,11 +19,17 @@
 #include "AllScriptsObjects.h"
 #include "InstanceScript.h"
 #include "LFGScripts.h"
+#include "ObjectMgr.h"
 #include "ScriptSystem.h"
 #include "SmartAI.h"
 #include "SpellMgr.h"
-#include "Utilities/TypeList.h"
 #include "UnitAI.h"
+#include "Utilities/TypeList.h"
+
+uint32 GetDatabaseScriptId(std::string const& name)
+{
+    return sObjectMgr->GetScriptId(name);
+}
 
 namespace
 {
@@ -157,12 +163,7 @@ void ScriptMgr::Unload()
 {
     Acore::for_each<ScriptRegistryTypes>([]<typename Info>()
     {
-        for (auto const& [scriptID, script] : ScriptRegistry<typename Info::type>::ScriptPointerList)
-        {
-            delete script;
-        }
-
-        ScriptRegistry<typename Info::type>::ScriptPointerList.clear();
+        ScriptRegistry<typename Info::type>::Unload();
     });
 
     delete[] SpellSummary;

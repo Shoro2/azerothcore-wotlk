@@ -21,6 +21,12 @@
 #include "SpellMgr.h"
 #include <string>
 
+_SpellScript::_SpellScript() : m_currentScriptState(SPELL_SCRIPT_STATE_NONE), m_scriptName(nullptr), m_scriptSpellId(0)
+{
+}
+
+_SpellScript::~_SpellScript() = default;
+
 bool _SpellScript::_Validate(SpellInfo const* entry)
 {
     if (!Validate(entry))
@@ -313,6 +319,13 @@ void SpellScript::DestinationTargetSelectHandler::Call(SpellScript* spellScript,
     (spellScript->*DestinationTargetSelectHandlerScript)(target);
 }
 
+SpellScript::SpellScript() : _SpellScript(), m_spell(nullptr), m_hitPreventEffectMask(0),
+    m_hitPreventDefaultEffectMask(0)
+{
+}
+
+SpellScript::~SpellScript() = default;
+
 bool SpellScript::_Validate(SpellInfo const* entry)
 {
     for (std::list<EffectHandler>::iterator itr = OnEffectLaunch.begin(); itr != OnEffectLaunch.end(); ++itr)
@@ -398,6 +411,13 @@ bool SpellScript::IsInEffectHook() const
     return (m_currentScriptState >= SPELL_SCRIPT_HOOK_EFFECT_LAUNCH && m_currentScriptState <= SPELL_SCRIPT_HOOK_EFFECT_HIT_TARGET);
 }
 
+bool SpellScript::IsAfterTargetSelectionPhase() const
+{
+    return IsInHitPhase()
+        || m_currentScriptState == SPELL_SCRIPT_HOOK_ON_CAST
+        || m_currentScriptState == SPELL_SCRIPT_HOOK_AFTER_CAST;
+}
+
 Unit* SpellScript::GetCaster()
 {
     return m_spell->GetCaster()->ToUnit();
@@ -448,6 +468,28 @@ GameObject* SpellScript::GetExplTargetGObj()
 Item* SpellScript::GetExplTargetItem()
 {
     return m_spell->m_targets.GetItemTarget();
+}
+
+int32 SpellScript::GetUnitTargetCountForEffect(SpellEffIndex effect) const
+{
+    if (!IsAfterTargetSelectionPhase())
+    {
+        LOG_ERROR("spells.scripts", "Script: `{}` Spell: `{}`: function SpellScript::GetUnitTargetCountForEffect was called, but function has no effect in current hook! (spell has not selected targets yet)", m_scriptName->c_str(), m_scriptSpellId);
+        return 0;
+    }
+
+    return m_spell->GetUnitTargetCountForEffect(effect);
+}
+
+int32 SpellScript::GetUnitTargetIndexForEffect(ObjectGuid const& target, SpellEffIndex effect) const
+{
+    if (!IsAfterTargetSelectionPhase())
+    {
+        LOG_ERROR("spells.scripts", "Script: `{}` Spell: `{}`: function SpellScript::GetUnitTargetIndexForEffect was called, but function has no effect in current hook! (spell has not selected targets yet)", m_scriptName->c_str(), m_scriptSpellId);
+        return -1;
+    }
+
+    return m_spell->GetUnitTargetIndexForEffect(target, effect);
 }
 
 Unit* SpellScript::GetHitUnit()
@@ -659,10 +701,28 @@ void SpellScript::SetCustomCastResultMessage(SpellCustomErrors result)
     m_spell->m_customError = result;
 }
 
+void SpellScript::SetCastResultParam(uint32 param)
+{
+    if (!IsInCheckCastHook())
+    {
+        LOG_ERROR("spells.scripts", "Script: `{}` Spell: `{}`: function SpellScript::SetCastResultParam was called "
+            "while spell not in check cast phase!", m_scriptName->c_str(), m_scriptSpellId);
+        return;
+    }
+
+    m_spell->_castResultParam = param;
+}
+
 SpellValue const* SpellScript::GetSpellValue()
 {
     return m_spell->m_spellValue;
 }
+
+AuraScript::AuraScript() : _SpellScript(), m_aura(nullptr), m_auraApplication(nullptr), m_defaultActionPrevented(false)
+{
+}
+
+AuraScript::~AuraScript() = default;
 
 bool AuraScript::_Validate(SpellInfo const* entry)
 {
@@ -741,10 +801,6 @@ bool AuraScript::_Validate(SpellInfo const* entry)
     for (std::list<CheckEffectProcHandler>::iterator itr = DoCheckEffectProc.begin(); itr != DoCheckEffectProc.end(); ++itr)
         if (!itr->GetAffectedEffectsMask(entry))
             LOG_ERROR("spells.scripts", "Spell `{}` Effect `{}` of script `{}` did not match dbc effect data - handler bound to hook `DoCheckEffectProc` of AuraScript won't be executed", entry->Id, itr->ToString(), m_scriptName->c_str());
-
-    for (std::list<AfterCheckProcHandler>::iterator itr = DoAfterCheckProc.begin(); itr != DoAfterCheckProc.end(); ++itr)
-        if (!entry->HasEffect(SPELL_EFFECT_APPLY_AURA) && !entry->HasAreaAuraEffect())
-            LOG_ERROR("spells.scripts", "Spell `{}` of script `{}` does not have apply aura effect - handler bound to hook `DoAfterCheckProc` of AuraScript won't be executed", entry->Id, m_scriptName->c_str());
 
     for (std::list<AuraProcHandler>::iterator itr = DoPrepareProc.begin(); itr != DoPrepareProc.end(); ++itr)
         if (!entry->HasEffect(SPELL_EFFECT_APPLY_AURA) && !entry->HasAreaAuraEffect())
@@ -926,16 +982,6 @@ bool AuraScript::CheckEffectProcHandler::Call(AuraScript* auraScript, AuraEffect
     return (auraScript->*_HandlerScript)(aurEff, eventInfo);
 }
 
-AuraScript::AfterCheckProcHandler::AfterCheckProcHandler(AuraAfterCheckProcFnType handlerScript)
-{
-    _HandlerScript = handlerScript;
-}
-
-bool AuraScript::AfterCheckProcHandler::Call(AuraScript* auraScript, ProcEventInfo& eventInfo, bool isTriggeredAtSpellProcEvent)
-{
-    return (auraScript->*_HandlerScript)(eventInfo, isTriggeredAtSpellProcEvent);
-}
-
 AuraScript::AuraProcHandler::AuraProcHandler(AuraProcFnType handlerScript)
 {
     _HandlerScript = handlerScript;
@@ -1040,6 +1086,13 @@ ObjectGuid AuraScript::GetCasterGUID() const
 Unit* AuraScript::GetCaster() const
 {
     return m_aura->GetCaster();
+}
+
+GameObject* AuraScript::GetGObjCaster() const
+{
+    if (WorldObject* caster = m_aura->GetCaster())
+        return caster->ToGameObject();
+    return nullptr;
 }
 
 WorldObject* AuraScript::GetOwner() const
@@ -1198,7 +1251,6 @@ Unit* AuraScript::GetTarget() const
         case AURA_SCRIPT_HOOK_EFFECT_SPLIT:
         case AURA_SCRIPT_HOOK_CHECK_PROC:
         case AURA_SCRIPT_HOOK_CHECK_EFFECT_PROC:
-        case AURA_SCRIPT_HOOK_AFTER_CHECK_PROC:
         case AURA_SCRIPT_HOOK_PREPARE_PROC:
         case AURA_SCRIPT_HOOK_PROC:
         case AURA_SCRIPT_HOOK_AFTER_PROC:

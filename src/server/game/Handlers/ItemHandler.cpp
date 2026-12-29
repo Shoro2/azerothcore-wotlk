@@ -17,6 +17,8 @@
 
 #include "Common.h"
 #include "Item.h"
+#include "ItemPackets.h"
+#include "ItemRecovery.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -25,11 +27,11 @@
 #include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <cmath>
-
-#include "ItemPackets.h"
 
 void WorldSession::HandleSplitItemOpcode(WorldPackets::Item::SplitItem& packet)
 {
@@ -53,6 +55,12 @@ void WorldSession::HandleSplitItemOpcode(WorldPackets::Item::SplitItem& packet)
     if (!_player->IsValidPos(packet.DestinationBag, packet.DestinationSlot, false)) // can be autostore pos
     {
         _player->SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, nullptr, nullptr);
+        return;
+    }
+
+    if ((_player->IsBankPos(src) || _player->IsBankPos(dst)) && !CanUseBank())
+    {
+        _player->SendEquipError(EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK, _player->GetItemByPos(src), nullptr);
         return;
     }
 
@@ -109,6 +117,12 @@ void WorldSession::HandleAutoEquipItemSlotOpcode(WorldPackets::Item::AutoEquipIt
     if (!item || item->GetPos() == dstpos)
         return;
 
+    if (_player->IsBankPos(item->GetPos()) && !CanUseBank())
+    {
+        _player->SendEquipError(EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK, item, nullptr);
+        return;
+    }
+
     _player->SwapItem(item->GetPos(), dstpos);
 }
 
@@ -158,6 +172,12 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
     if (!pSrcItem)
         return;                                             // only at cheat
 
+    if (_player->IsBankPos(packet.SourceBag, packet.SourceSlot) && !CanUseBank())
+    {
+        _player->SendEquipError(EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK, pSrcItem, nullptr);
+        return;
+    }
+
     ItemTemplate const* pProto = pSrcItem->GetTemplate();
     if (!pProto)
     {
@@ -189,7 +209,8 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         _player->ApplyEnchantment(pDstItem, false);
     }
 
-    InventoryResult msg = _player->CanEquipItem(NULL_SLOT, dest, pSrcItem, !pSrcItem->IsBag());
+    uint32 limitCategory = 0;
+    InventoryResult msg = _player->CanEquipItem(NULL_SLOT, dest, pSrcItem, !pSrcItem->IsBag(), true, &limitCategory);
     if (msg != EQUIP_ERR_OK)
     {
         // Restore enchantments
@@ -198,7 +219,7 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
             _player->ApplyEnchantment(pDstItem, true);
         }
 
-        _player->SendEquipError(msg, pSrcItem, nullptr);
+        _player->SendEquipError(msg, pSrcItem, nullptr, 0, limitCategory);
         return;
     }
 
@@ -226,6 +247,7 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         // check dest->src move possibility
         ItemPosCountVec sSrc;
         uint16 eSrc = 0;
+        limitCategory = 0;
         if (_player->IsInventoryPos(src))
         {
             msg = _player->CanStoreItem(packet.SourceBag, packet.SourceSlot, sSrc, pDstItem, true);
@@ -244,14 +266,14 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         }
         else if (_player->IsEquipmentPos(src))
         {
-            msg = _player->CanEquipItem(packet.SourceSlot, eSrc, pDstItem, true);
+            msg = _player->CanEquipItem(packet.SourceSlot, eSrc, pDstItem, true, true, &limitCategory);
             if (msg == EQUIP_ERR_OK)
                 msg = _player->CanUnequipItem(eSrc, true);
         }
 
         if (msg != EQUIP_ERR_OK)
         {
-            _player->SendEquipError(msg, pDstItem, pSrcItem);
+            _player->SendEquipError(msg, pDstItem, pSrcItem, 0, limitCategory);
             return;
         }
 
@@ -307,7 +329,7 @@ void WorldSession::HandleDestroyItemOpcode(WorldPackets::Item::DestroyItem& pack
         return;
     }
 
-    recoveryItem(pItem);
+    ItemRecovery::Save(pItem, packet.Count ? std::min<uint32>(packet.Count, pItem->GetCount()) : pItem->GetCount(), RECOVERY_ITEM_SOURCE_DESTROYED);
 
     if (packet.Count)
     {
@@ -470,29 +492,15 @@ void WorldSession::HandleItemQuerySingleOpcode(WorldPacket& recvData)
 
         for (int s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
         {
-            // send DBC data for cooldowns in same way as it used in Spell::SendSpellCooldown
-            // use `item_template` or if not set then only use spell cooldowns
-            SpellInfo const* spell = sSpellMgr->GetSpellInfo(pProto->Spells[s].SpellId);
-            if (spell)
+            // Send the item's own cooldown fields; the client falls back to Spell.dbc when a field is unset
+            if (sSpellMgr->GetSpellInfo(pProto->Spells[s].SpellId))
             {
-                bool db_data = pProto->Spells[s].SpellCooldown >= 0 || pProto->Spells[s].SpellCategoryCooldown >= 0;
-
                 queryData << pProto->Spells[s].SpellId;
                 queryData << pProto->Spells[s].SpellTrigger;
                 queryData << int32(pProto->Spells[s].SpellCharges);
-
-                if (db_data)
-                {
-                    queryData << uint32(pProto->Spells[s].SpellCooldown);
-                    queryData << uint32(pProto->Spells[s].SpellCategory);
-                    queryData << uint32(pProto->Spells[s].SpellCategoryCooldown);
-                }
-                else
-                {
-                    queryData << uint32(spell->RecoveryTime);
-                    queryData << uint32(spell->GetCategory());
-                    queryData << uint32(spell->CategoryRecoveryTime);
-                }
+                queryData << int32(pProto->Spells[s].SpellCooldown);
+                queryData << uint32(pProto->Spells[s].SpellCategory);
+                queryData << int32(pProto->Spells[s].SpellCategoryCooldown);
             }
             else
             {
@@ -554,22 +562,22 @@ void WorldSession::HandleReadItem(WorldPackets::Item::ReadItem& packet)
 
     if (pItem && pItem->GetTemplate()->PageText)
     {
-        WorldPacket data;
-
         InventoryResult msg = _player->CanUseItem(pItem);
         if (msg == EQUIP_ERR_OK)
         {
-            data.Initialize (SMSG_READ_ITEM_OK, 8);
             LOG_DEBUG("network.opcode", "STORAGE: Item page sent");
+            WorldPackets::Item::ReadItemResultOK readItemResultOK;
+            readItemResultOK.Item = pItem->GetGUID();
+            SendPacket(readItemResultOK.Write());
         }
         else
         {
-            data.Initialize(SMSG_READ_ITEM_FAILED, 8);
             LOG_DEBUG("network.opcode", "STORAGE: Unable to read item");
             _player->SendEquipError(msg, pItem, nullptr);
+            WorldPackets::Item::ReadItemResultFailed readItemResultFailed;
+            readItemResultFailed.Item = pItem->GetGUID();
+            SendPacket(readItemResultFailed.Write());
         }
-        data << pItem->GetGUID();
-        SendPacket(&data);
     }
     else
         _player->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, nullptr, nullptr);
@@ -599,6 +607,9 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
         GetPlayer()->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
     Item* pItem = _player->GetItemByGuid(packet.ItemGuid);
+    if (pItem && _player->IsBankPos(pItem->GetPos()) && !CanUseBank())
+        pItem = nullptr;
+
     if (pItem)
     {
         if (!sScriptMgr->OnPlayerCanSellItem(_player, pItem, creature))
@@ -628,11 +639,17 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
             return;
         }
 
-        // prevent selling item for sellprice when the item is still refundable
-        // this probably happens when right clicking a refundable item, the client sends both
-        // CMSG_SELL_ITEM and CMSG_REFUND_ITEM (unverified)
+        // the client offers a normal sale again as soon as the refund time is over
         if (pItem->IsRefundable())
-            return; // Therefore, no feedback to client
+            pItem->UpdatePlayedTime(_player);
+
+        // prevent selling item for sellprice when the item is still refundable
+        if (pItem->IsRefundable())
+        {
+            // the client keeps the item locked until it gets an answer; this one shows no error text
+            _player->SendSellError(SELL_ERR_UNK, creature, packet.ItemGuid, 0);
+            return;
+        }
 
         // special case at auto sell (sell all)
         if (packet.Count == 0)
@@ -652,16 +669,13 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
         {
             if (pProto->SellPrice > 0)
             {
-                uint32 money = pProto->SellPrice * packet.Count;
+                uint32 money = pItem->GetSellPrice() * packet.Count;
                 if (_player->GetMoney() >= MAX_MONEY_AMOUNT - money)               // prevent exceeding gold limit
                 {
                     _player->SendEquipError(EQUIP_ERR_TOO_MUCH_GOLD, nullptr, nullptr);
                     _player->SendSellError(SELL_ERR_UNK, creature, packet.ItemGuid, 0);
                     return;
                 }
-
-                if (sWorld->getBoolConfig(CONFIG_ITEMDELETE_VENDOR))
-                    recoveryItem(pItem);
 
                 uint32 maxDurability = pItem->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
                 if (maxDurability)
@@ -689,19 +703,21 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
                         }
 
                         uint32 dmultiplier = dcost->multiplier[ItemSubClassToDurabilityMultiplierId(pProto->Class, pProto->SubClass)];
-                        uint32 refund = uint32(std::ceil(LostDurability * dmultiplier * double(dQualitymodEntry->quality_mod)));
 
-                        if (!refund)
-                            refund = 1;
+                        // Same rounding as the sell price the client shows: float, then half away from zero, min 1
+                        float const baseCost = float(
+                            LostDurability * dmultiplier * double(dQualitymodEntry->quality_mod));
+                        uint32 refund = std::max(uint32(double(baseCost) + 0.5), 1u);
 
-                        //starter items can cost more to refund than vendorprice
-                        if (refund > money)
+                        // starter items can cost more to refund than vendorprice
+                        if (refund >= money)
                             money = 1;
                         else
                             money -= refund;
                     }
                 }
 
+                Item* soldItem = pItem;
                 if (packet.Count < pItem->GetCount())               // need split items
                 {
                     Item* pNewItem = pItem->CloneItem(packet.Count, _player);
@@ -723,6 +739,8 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
                     _player->AddItemToBuyBackSlot(pNewItem, money);
                     if (_player->IsInWorld())
                         pNewItem->SendUpdateToPlayer(_player);
+
+                    soldItem = pNewItem;
                 }
                 else
                 {
@@ -733,7 +751,11 @@ void WorldSession::HandleSellItemOpcode(WorldPackets::Item::SellItem& packet)
                     _player->UpdateTitansGrip();
                 }
 
-                _player->ModifyMoney(money);
+                // A trial account at its money cap is refused the credit, and then nothing is owed back
+                bool const paid = _player->ModifyMoney(money);
+                if (sWorld->getBoolConfig(CONFIG_ITEMDELETE_VENDOR))
+                    ItemRecovery::Save(soldItem, packet.Count, RECOVERY_ITEM_SOURCE_VENDORED, paid ? money : 0);
+
                 _player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_MONEY_FROM_VENDORS, money);
             }
             else
@@ -778,8 +800,10 @@ void WorldSession::HandleBuybackItem(WorldPackets::Item::BuybackItem& packet)
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_RECOVERY_ITEM);
                 stmt->SetData(0, _player->GetGUID().GetCounter());
                 stmt->SetData(1, pItem->GetEntry());
-                stmt->SetData(2, pItem->GetCount());
-                CharacterDatabase.Execute(stmt);
+                stmt->SetData(2, pItem->GetGUID().GetCounter());
+                stmt->SetData(3, uint8(RECOVERY_ITEM_SOURCE_VENDORED));
+                // Synchronous: the item leaves the buyback tab below, and a restore must not find the row after that
+                CharacterDatabase.DirectExecute(stmt);
             }
 
             _player->ModifyMoney(-(int32)price);
@@ -878,7 +902,7 @@ void WorldSession::SendListInventory(ObjectGuid vendorGuid, uint32 vendorEntry)
         vendor->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
         vendor->SetHomePosition(vendor->GetPosition());
 
-    SetCurrentVendor(vendorEntry);
+    SetCurrentVendor(vendorGuid, vendorEntry);
 
     VendorItemData const* items = vendorEntry ? sObjectMgr->GetNpcVendorItemList(vendorEntry) : vendor->GetVendorItems();
     if (!items)
@@ -978,6 +1002,12 @@ void WorldSession::HandleAutoStoreBagItemOpcode(WorldPackets::Item::AutoStoreBag
     }
 
     uint16 src = pItem->GetPos();
+
+    if ((_player->IsBankPos(src) || _player->IsBankPos(packet.DestinationBag, NULL_SLOT)) && !CanUseBank())
+    {
+        _player->SendEquipError(EQUIP_ERR_TOO_FAR_AWAY_FROM_BANK, pItem, nullptr);
+        return;
+    }
 
     // check unequip potability for equipped items and bank bags
     if (_player->IsEquipmentPos (src) || _player->IsBagPos (src))
@@ -1128,7 +1158,7 @@ void WorldSession::HandleWrapItemOpcode(WorldPackets::Item::WrapItem& packet)
         return;
     }
 
-    if (item->GetGuidValue(ITEM_FIELD_GIFTCREATOR))        // HasFlag(ITEM_FIELD_FLAGS, ITEM_FLAGS_WRAPPED);
+    if (item->IsWrapped())
     {
         _player->SendEquipError(EQUIP_ERR_WRAPPED_CANT_BE_WRAPPED, item, nullptr);
         return;
@@ -1345,7 +1375,8 @@ void WorldSession::HandleSocketOpcode(WorldPackets::Item::SocketGems& packet)
 
                 if (limit_newcount > 0 && uint32(limit_newcount) > limitEntry->maxCount)
                 {
-                    _player->SendEquipError(EQUIP_ERR_ITEM_UNIQUE_EQUIPPABLE_SOCKETED, itemTarget, nullptr);
+                    _player->SendEquipError(EQUIP_ERR_ITEM_MAX_LIMIT_CATEGORY_SOCKETED_EXCEEDED,
+                        itemTarget, nullptr, 0, iGemProto->ItemLimitCategory);
                     return;
                 }
             }
@@ -1354,9 +1385,12 @@ void WorldSession::HandleSocketOpcode(WorldPackets::Item::SocketGems& packet)
         // for equipped item check all equipment for duplicate equipped gems
         if (itemTarget->IsEquipped())
         {
-            if (InventoryResult res = _player->CanEquipUniqueItem(Gems[i], slot, std::max(limit_newcount, 0)))
+            uint32 limitCategory = 0;
+            InventoryResult res = _player->CanEquipUniqueItem(
+                Gems[i], slot, std::max(limit_newcount, 0), &limitCategory);
+            if (res != EQUIP_ERR_OK)
             {
-                _player->SendEquipError(res, itemTarget, nullptr);
+                _player->SendEquipError(res, itemTarget, nullptr, 0, limitCategory);
                 return;
             }
         }
@@ -1396,6 +1430,7 @@ void WorldSession::HandleSocketOpcode(WorldPackets::Item::SocketGems& packet)
     _player->ToggleMetaGemsActive(slot, true);              //turn on all metagems (except for target item)
 
     _player->RemoveTradeableItem(itemTarget);
+    itemTarget->SetNotRefundable(_player);
     itemTarget->ClearSoulboundTradeable(_player);           // clear tradeable flag
 
     itemTarget->SendUpdateSockets();
@@ -1450,6 +1485,13 @@ void WorldSession::HandleItemRefund(WorldPackets::Item::ItemRefund& packet)
     if (_player->GetLootGUID() == packet.ItemGuid)
         return;
 
+    // The client asks for a refund only while a vendor window is open
+    if (!_player->GetNPCIfCanInteractWith(GetCurrentVendorGuid(), UNIT_NPC_FLAG_VENDOR))
+        return;
+
+    if (_player->IsBankPos(item->GetPos()) && !CanUseBank())
+        return;
+
     GetPlayer()->RefundItem(item);
 }
 
@@ -1479,24 +1521,4 @@ void WorldSession::HandleItemTextQuery(WorldPacket& recvData )
     }
 
     SendPacket(&data);
-}
-
-bool WorldSession::recoveryItem(Item* pItem)
-{
-    if (sWorld->getBoolConfig(CONFIG_ITEMDELETE_METHOD)
-            && pItem->GetTemplate()->Quality >= sWorld->getIntConfig(CONFIG_ITEMDELETE_QUALITY)
-            && pItem->GetTemplate()->ItemLevel >= sWorld->getIntConfig(CONFIG_ITEMDELETE_ITEM_LEVEL))
-    {
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_RECOVERY_ITEM);
-
-        stmt->SetData(0, pItem->GetOwnerGUID().GetCounter());
-        stmt->SetData(1, pItem->GetTemplate()->ItemId);
-        stmt->SetData(2, pItem->GetCount());
-
-        CharacterDatabase.Query(stmt);
-
-        return true;
-    }
-
-    return false;
 }

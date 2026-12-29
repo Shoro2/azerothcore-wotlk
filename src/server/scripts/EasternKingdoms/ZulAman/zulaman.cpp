@@ -15,7 +15,9 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "zulaman.h"
 #include "CreatureScript.h"
+#include "GameObject.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -24,7 +26,6 @@
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
-#include "zulaman.h"
 
 /*######
 ## npc_forest_frog
@@ -240,7 +241,10 @@ struct npc_forest_frog : public ScriptedAI
 ## npc_zulaman_hostage
 ######*/
 
-#define GOSSIP_HOSTAGE1        "I am glad to help you."
+enum ZulAmanHostage
+{
+    GOSSIP_OPTION_HOSTAGE_FREE = 0
+};
 
 static uint32 HostageEntry[] = {23999, 23790, 24024, 24001};
 static uint32 ChestEntry[] = {187021, 186648, 186667, 186672};
@@ -282,7 +286,8 @@ public:
 
     bool OnGossipHello(Player* player, Creature* creature) override
     {
-        AddGossipItemFor(player, GOSSIP_ICON_CHAT, GOSSIP_HOSTAGE1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        uint32 const menuId = creature->GetCreatureTemplate()->GossipMenuId;
+        AddGossipItemFor(player, menuId, GOSSIP_OPTION_HOSTAGE_FREE, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
         SendGossipMenuFor(player, player->GetGossipTextId(creature), creature->GetGUID());
         return true;
     }
@@ -299,7 +304,8 @@ public:
 
         creature->RemoveNpcFlag(UNIT_NPC_FLAG_GOSSIP);
 
-        creature->GetInstanceScript()->SetData(DATA_CHEST_LOOTED, 0);
+        if (InstanceScript* instance = creature->GetInstanceScript())
+            instance->SetData(DATA_CHEST_LOOTED, 0);
 
         float x, y, z;
         creature->GetPosition(x, y, z);
@@ -566,7 +572,7 @@ struct npc_amanishi_lookout : public NullCreatureAI
     void Reset() override
     {
         me->RemoveUnitFlag(UNIT_FLAG_IMMUNE_TO_PC);
-        me->RemoveUnitFlag(UNIT_FLAG_RENAME);
+        me->RemoveUnitFlag(UNIT_FLAG_EVADING_HOME);
     }
 
     void MoveInLineOfSight(Unit* who) override
@@ -591,7 +597,7 @@ struct npc_amanishi_lookout : public NullCreatureAI
         {
             Talk(SAY_INVADERS);
             me->SetUnitFlag(UNIT_FLAG_IMMUNE_TO_PC);
-            me->SetUnitFlag(UNIT_FLAG_RENAME);
+            me->SetUnitFlag(UNIT_FLAG_EVADING_HOME);
             me->GetMotionMaster()->MoveWaypoint(PATH_LOOKOUT, false);
         }
     }

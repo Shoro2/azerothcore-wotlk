@@ -17,8 +17,8 @@
 
 #include "LFGMgr.h"
 #include "BattlegroundMgr.h"
-#include "Chat.h"
 #include "CharacterCache.h"
+#include "Chat.h"
 #include "Common.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
@@ -27,22 +27,88 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "InstanceSaveMgr.h"
+#include "Language.h"
 #include "LFGGroupData.h"
 #include "LFGPlayerData.h"
 #include "LFGQueue.h"
-#include "Language.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "QuestDef.h"
 #include "RBAC.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SocialMgr.h"
 #include "SpellAuras.h"
+#include "WorldConfig.h"
 #include "WorldSession.h"
+#include <utility>
 
 namespace lfg
 {
+    namespace
+    {
+        LfgState GetLeaveQueueGroupState(LFGMgr* mgr, ObjectGuid gguid)
+        {
+            LfgState oldState = mgr->GetOldState(gguid);
+            if (oldState == LFG_STATE_DUNGEON || oldState == LFG_STATE_FINISHED_DUNGEON)
+            {
+                Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter());
+                if (group && group->isLFGGroup() && mgr->GetDungeon(gguid))
+                    return oldState;
+            }
+
+            return LFG_STATE_NONE;
+        }
+
+        std::pair<uint8, uint8> GetDungeonLevelRange(LFGDungeonData const& dungeon, uint8 expansion)
+        {
+            if (LFGDungeonExpansionEntry const* expansionEntry = GetLFGDungeonExpansion(dungeon.id, expansion))
+                return std::make_pair(uint8(expansionEntry->HardLevelMin), uint8(expansionEntry->HardLevelMax));
+
+            return std::make_pair(dungeon.minlevel, dungeon.maxlevel);
+        }
+
+        uint32 GetLevelLockStatus(LFGDungeonData const& dungeon, DungeonProgressionRequirements const* ar,
+            uint8 level, uint8 expansion, bool overrideDbcLevel)
+        {
+            if (overrideDbcLevel)
+            {
+                if (ar && ar->levelMin > 0 && ar->levelMin > level)
+                    return LFG_LOCKSTATUS_TOO_LOW_LEVEL;
+
+                if (ar && ar->levelMax > 0 && ar->levelMax < level)
+                    return LFG_LOCKSTATUS_TOO_HIGH_LEVEL;
+
+                return 0;
+            }
+
+            auto [minLevel, maxLevel] = GetDungeonLevelRange(dungeon, expansion);
+            if (minLevel > level)
+                return LFG_LOCKSTATUS_TOO_LOW_LEVEL;
+
+            if (maxLevel < level)
+                return LFG_LOCKSTATUS_TOO_HIGH_LEVEL;
+
+            return 0;
+        }
+    }
+
+    uint32 GetDungeonRewardXP(Player* player, Quest const* quest)
+    {
+        uint8 level = player->GetLevel();
+        sScriptMgr->OnPlayerBeforeGetLevelForXPGain(player, level);
+        if (level >= player->GetUInt32Value(PLAYER_FIELD_MAX_LEVEL) || player->IsQuestXPPaidAsMoney())
+            return 0;
+
+        return quest->XPValue(level);
+    }
+
+    LfgPlayerRewardData::LfgPlayerRewardData(Player* player, uint32 random, uint32 current, bool _done, Quest const* _quest):
+        rdungeonEntry(random), sdungeonEntry(current), done(_done), quest(_quest),
+        money(player->GetQuestWindowMoney(_quest)), xp(GetDungeonRewardXP(player, _quest)) { }
+
     LFGMgr::LFGMgr(): m_lfgProposalId(1), m_options(sWorld->getIntConfig(CONFIG_LFG_OPTIONSMASK)), m_Testing(sWorld->getBoolConfig(CONFIG_DEBUG_LFG))
     {
         for (uint8 team = 0; team < 2; ++team)
@@ -201,6 +267,7 @@ namespace lfg
     void LFGMgr::ClearDungeonCooldowns()
     {
         DungeonCooldownStore.clear();
+        _dungeonCooldownCleanupTimer = 0;
     }
 
     Seconds LFGMgr::GetDungeonCooldownDuration() const
@@ -362,27 +429,7 @@ namespace lfg
         {
             time_t currTime = GameTime::GetGameTime().count();
 
-            // Remove obsolete role checks
-            for (LfgRoleCheckContainer::iterator it = RoleChecksStore.begin(); it != RoleChecksStore.end();)
-            {
-                LfgRoleCheckContainer::iterator itRoleCheck = it++;
-                LfgRoleCheck& roleCheck = itRoleCheck->second;
-                if (currTime < roleCheck.cancelTime)
-                    continue;
-                roleCheck.state = LFG_ROLECHECK_MISSING_ROLE;
-
-                for (LfgRolesMap::const_iterator itRoles = roleCheck.roles.begin(); itRoles != roleCheck.roles.end(); ++itRoles)
-                {
-                    ObjectGuid guid = itRoles->first;
-                    RestoreState(guid, "Remove Obsolete RoleCheck");
-                    SendLfgRoleCheckUpdate(guid, roleCheck);
-                    if (guid == roleCheck.leader)
-                        SendLfgJoinResult(guid, LfgJoinResultData(LFG_JOIN_FAILED, LFG_ROLECHECK_MISSING_ROLE));
-                }
-
-                RestoreState(itRoleCheck->first, "Remove Obsolete RoleCheck");
-                RoleChecksStore.erase(itRoleCheck);
-            }
+            RemoveObsoleteRoleChecks(currTime);
 
             // Remove obsolete proposals
             for (LfgProposalContainer::iterator it = ProposalsStore.begin(); it != ProposalsStore.end();)
@@ -412,8 +459,14 @@ namespace lfg
                 }
             }
 
-            // Cleanup expired dungeon cooldowns
-            CleanupDungeonCooldowns();
+            // Cleanup expired dungeon cooldowns periodically (FilterCooldownDungeons checks expiry directly)
+            _dungeonCooldownCleanupTimer += tdiff;
+            if (_dungeonCooldownCleanupTimer >= DUNGEON_COOLDOWN_CLEANUP_INTERVAL)
+            {
+                _dungeonCooldownCleanupTimer = 0;
+                if (!DungeonCooldownStore.empty())
+                    CleanupDungeonCooldowns();
+            }
         }
         else if (task == 1)
         {
@@ -483,6 +536,8 @@ namespace lfg
         bool onlySeasonalBosses = m_options == LFG_OPTION_ENABLE_SEASONAL_BOSSES;
 
         float avgItemLevel = player->GetAverageItemLevelForDF();
+        bool const overrideDbcLevel =
+            sWorld->getBoolConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_LFG_DBC_LEVEL_OVERRIDE);
 
         for (LfgDungeonSet::const_iterator it = dungeons.begin(); it != dungeons.end(); ++it)
         {
@@ -502,10 +557,8 @@ namespace lfg
                 lockData = LFG_LOCKSTATUS_RAID_LOCKED;
             else if (dungeon->difficulty > DUNGEON_DIFFICULTY_NORMAL && (!mapEntry || !mapEntry->IsRaid()) && sInstanceSaveMgr->PlayerIsPermBoundToInstance(player->GetGUID(), dungeon->map, Difficulty(dungeon->difficulty)))
                 lockData = LFG_LOCKSTATUS_RAID_LOCKED;
-            else if ((dungeon->minlevel > level && !sWorld->getBoolConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_LFG_DBC_LEVEL_OVERRIDE)) || (sWorld->getBoolConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_LFG_DBC_LEVEL_OVERRIDE) && ar && ar->levelMin > 0 && ar->levelMin > level))
-                lockData = LFG_LOCKSTATUS_TOO_LOW_LEVEL;
-            else if ((dungeon->maxlevel < level && !sWorld->getBoolConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_LFG_DBC_LEVEL_OVERRIDE)) || (sWorld->getBoolConfig(CONFIG_DUNGEON_ACCESS_REQUIREMENTS_LFG_DBC_LEVEL_OVERRIDE) && ar && ar->levelMax > 0 && ar->levelMax < level))
-                lockData = LFG_LOCKSTATUS_TOO_HIGH_LEVEL;
+            else if (uint32 levelLock = GetLevelLockStatus(*dungeon, ar, level, expansion, overrideDbcLevel))
+                lockData = levelLock;
             else if (dungeon->seasonal && !IsSeasonActive(dungeon->id))
                 lockData = LFG_LOCKSTATUS_NOT_IN_SEASON;
             else if (player->IsClass(CLASS_DEATH_KNIGHT) && !player->IsGameMaster() &&!(player->IsQuestRewarded(13188) || player->IsQuestRewarded(13189)))
@@ -611,6 +664,11 @@ namespace lfg
         if (grp && (grp->isBGGroup() || grp->isBFGroup()))
             return;
 
+        roles = FilterClassRoles(player, roles);
+        // The role check of a group refuses a missing role itself, and its leader needs none in the raid browser
+        if (!grp && !(roles & (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE)))
+            return;
+
         if (!sScriptMgr->OnPlayerCanJoinLfg(player, roles, dungeons, comment))
             return;
 
@@ -696,6 +754,9 @@ namespace lfg
                         break;
                 }
             }
+
+            if (isRaid && joinData.result == LFG_JOIN_OK && !isOptionEnabled(LFG_OPTION_ENABLE_RAID_BROWSER))
+                joinData.result = LFG_JOIN_NOT_MEET_REQS;
         }
 
         if (!isRaid && joinData.result == LFG_JOIN_OK)
@@ -753,17 +814,20 @@ namespace lfg
             else
                 players.insert(player->GetGUID());
 
-            // Xinef: Check dungeon cooldown only for random dungeons
-            // Xinef: Moreover check this only if dungeon is not started, afterwards its obvious that players will have the cooldown
-            if (joinData.result == LFG_JOIN_OK && !isContinue && rDungeonId)
+            // Declines block all queues. The aura also comes from MakeNewGroup and only blocks random queues.
+            if (joinData.result == LFG_JOIN_OK && !isContinue)
             {
-                if (player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN)) // xinef: added !isContinue
+                time_t const now = GameTime::GetGameTime().count();
+                if (IsDungeonQueueBlockedByCooldown(rDungeonId,
+                        player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN), PlayersStore[guid].HasDeclineCooldown(now)))
                     joinData.result = LFG_JOIN_RANDOM_COOLDOWN;
                 else if (grp)
                 {
                     for (GroupReference* itr = grp->GetFirstMember(); itr != nullptr && joinData.result == LFG_JOIN_OK; itr = itr->next())
                         if (Player* plrg = itr->GetSource())
-                            if (plrg->HasAura(LFG_SPELL_DUNGEON_COOLDOWN)) // xinef: added !isContinue
+                            if (IsDungeonQueueBlockedByCooldown(rDungeonId,
+                                    plrg->HasAura(LFG_SPELL_DUNGEON_COOLDOWN),
+                                    PlayersStore[plrg->GetGUID()].HasDeclineCooldown(now)))
                                 joinData.result = LFG_JOIN_PARTY_RANDOM_COOLDOWN;
                 }
             }
@@ -828,15 +892,7 @@ namespace lfg
 
         if (grp)                                               // Begin rolecheck
         {
-            // Create new rolecheck
-            LfgRoleCheck& roleCheck = RoleChecksStore[gguid];
-            roleCheck.roles.clear(); // pussywizard: NEW rolecheck, not old one with trash data >_>
-            roleCheck.cancelTime = time_t(GameTime::GetGameTime().count()) + LFG_TIME_ROLECHECK;
-            roleCheck.state = LFG_ROLECHECK_INITIALITING;
-            roleCheck.leader = guid;
-            roleCheck.dungeons = dungeons;
-            roleCheck.rDungeonId = rDungeonId;
-
+            LfgDungeonSet roleCheckDungeons = dungeons;
             if (rDungeonId)
             {
                 dungeons.clear();
@@ -855,11 +911,9 @@ namespace lfg
                     SetState(pguid, LFG_STATE_ROLECHECK);
                     if (!isContinue)
                         SetSelectedDungeons(pguid, dungeons);
-                    roleCheck.roles[pguid] = 0;
                 }
             }
-            // Update leader role
-            UpdateRoleCheck(gguid, guid, roles);
+            BeginRoleCheck(gguid, guid, roles, players, roleCheckDungeons, rDungeonId);
         }
         else                                                   // Add player to queue
         {
@@ -917,20 +971,13 @@ namespace lfg
                 {
                     LFGQueue& queue = GetQueue(gguid);
                     queue.RemoveFromQueue(gguid);
-                    uint32 dungeonId = GetDungeon(gguid);
-                    SetState(gguid, LFG_STATE_NONE);
+                    LfgState newState = GetLeaveQueueGroupState(this, gguid);
+                    SetState(gguid, newState);
                     LfgGuidSet const& players = GetPlayers(gguid);
                     for (LfgGuidSet::const_iterator it = players.begin(); it != players.end(); ++it)
                     {
-                        SetState(*it, LFG_STATE_NONE);
+                        SetState(*it, newState);
                         SendLfgUpdateParty(*it, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
-                    }
-                    if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
-                    {
-                        if (group->isLFGGroup())
-                        {
-                            SetDungeon(gguid, dungeonId);
-                        }
                     }
                 }
                 else
@@ -980,8 +1027,8 @@ namespace lfg
                 SetCanOverrideRBState(guid, true);
                 SetState(guid, LFG_STATE_NONE);
                 SetCanOverrideRBState(guid, false);
-                SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_LEAVE_RAIDBROWSER));
-                SendLfgUpdateParty(guid, LfgUpdateData(LFG_UPDATETYPE_LEAVE_RAIDBROWSER));
+                SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
+                SendLfgUpdateParty(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
                 break;
         }
     }
@@ -1065,8 +1112,49 @@ namespace lfg
         player->SendDirectMessage(&data);
     }
 
+    static RBInternalInfo BuildRBInternalInfo(Player* player, std::string const& comment, ObjectGuid groupGuid,
+        bool isGroupLeader, uint8 roles, uint32 encounterMask = 0, ObjectGuid instanceGuid = ObjectGuid::Empty)
+    {
+        auto rating = [player](CombatRating cr)
+        {
+            return player->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(cr));
+        };
+
+        uint8 talents[3] = { 0, 0, 0 };
+        player->GetTalentTreePoints(talents);
+
+        int32 spellDamage = player->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ALL);
+        int32 spellHeal = player->SpellBaseHealingBonusDone(SPELL_SCHOOL_MASK_ALL);
+        // regen fields are per second, the client exposes these values as mana per 5 seconds
+        float mp5 = player->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER) * 5.0f;
+        float mp5combat = player->GetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER) * 5.0f;
+        float baseAP = player->GetTotalAttackPowerValue(BASE_ATTACK);
+        float rangedAP = player->GetTotalAttackPowerValue(RANGED_ATTACK);
+
+        uint32 maxPower = 0;
+        if (player->IsClass(CLASS_DRUID))
+            maxPower = player->GetMaxPower(POWER_MANA);
+        else if (player->getPowerType() == POWER_RAGE || player->getPowerType() == POWER_RUNIC_POWER)
+            maxPower = player->GetMaxPower(player->getPowerType()) / 10;
+        else
+            maxPower = player->GetMaxPower(player->getPowerType());
+
+        return RBInternalInfo(player->GetGUID(), comment, isGroupLeader, groupGuid, roles, encounterMask, instanceGuid,
+            1, player->GetLevel(), player->getClass(), player->getRace(), player->GetAverageItemLevel(),
+            talents, player->GetAreaId(), player->GetArmor(),
+            uint32(std::max<int32>(0, spellDamage)), uint32(std::max<int32>(0, spellHeal)),
+            rating(CR_CRIT_MELEE), rating(CR_CRIT_RANGED), rating(CR_CRIT_SPELL),
+            std::max<float>(0.0f, mp5), std::max<float>(0.0f, mp5combat),
+            std::max<uint32>(baseAP, rangedAP), uint32(player->GetStat(STAT_AGILITY)), player->GetMaxHealth(), maxPower,
+            rating(CR_DEFENSE_SKILL), rating(CR_DODGE), rating(CR_BLOCK), rating(CR_PARRY), rating(CR_HASTE_SPELL),
+            rating(CR_EXPERTISE));
+    }
+
     void LFGMgr::UpdateRaidBrowser(uint32 diff)
     {
+        if (!isOptionEnabled(LFG_OPTION_ENABLE_RAID_BROWSER))
+            return;
+
         for (uint8 team = 0; team < 2; ++team)
         {
             if (m_raidBrowserUpdateTimer[team] > diff)
@@ -1082,9 +1170,7 @@ namespace lfg
 
         ObjectGuid guid, groupGuid, instanceGuid;
         uint8 level, Class, race, talents[3];
-        float iLevel, mp5, mp5combat, baseAP, rangedAP;
-        int32 spellDamage, spellHeal;
-        uint32 dungeonId, encounterMask, maxPower;
+        uint32 dungeonId, encounterMask;
         uint32 deletedCounter, groupCounter, playerCounter;
         std::string emptyComment;
 
@@ -1132,28 +1218,8 @@ namespace lfg
                             encounterMask = bind->save->GetCompletedEncounterMask();
                         }
 
-                    talents[0] = 0;
-                    talents[1] = 0;
-                    talents[2] = 0;
-                    p->GetTalentTreePoints(talents);
-                    spellDamage = p->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ALL);
-                    spellHeal = p->SpellBaseHealingBonusDone(SPELL_SCHOOL_MASK_ALL);
-                    mp5 = p->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER);
-                    mp5combat = p->GetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER);
-                    baseAP = p->GetTotalAttackPowerValue(BASE_ATTACK);
-                    rangedAP = p->GetTotalAttackPowerValue(RANGED_ATTACK);
-                    maxPower = 0;
-                    if (p->IsClass(CLASS_DRUID))
-                        maxPower = p->GetMaxPower(POWER_MANA);
-                    else
-                        maxPower = (p->getPowerType() == POWER_RAGE || p->getPowerType() == POWER_RUNIC_POWER) ? p->GetMaxPower(p->getPowerType()) / 10 : p->GetMaxPower(p->getPowerType());
-
-                    currInternalInfoMap[sitr->first] = RBInternalInfo(guid, sitr->second.comment, !groupGuid.IsEmpty(), groupGuid, sitr->second.roles, encounterMask, instanceGuid,
-                                                       1, p->GetLevel(), p->getClass(), p->getRace(), p->GetAverageItemLevel(),
-                                                       talents, p->GetAreaId(), p->GetArmor(), (uint32)std::max<int32>(0, spellDamage), (uint32)std::max<int32>(0, spellHeal),
-                                                       p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_CRIT_MELEE)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_CRIT_RANGED)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_CRIT_SPELL)), std::max<float>(0.0f, mp5), std::max<float>(0.0f, mp5combat),
-                                                       std::max<uint32>(baseAP, rangedAP), (uint32)p->GetStat(STAT_AGILITY), p->GetMaxHealth(), maxPower, p->GetDefenseSkillValue(),
-                                                       p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_DODGE)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_BLOCK)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_PARRY)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_HASTE_SPELL)), p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_EXPERTISE)));
+                    currInternalInfoMap[sitr->first] = BuildRBInternalInfo(p, sitr->second.comment, groupGuid,
+                        !groupGuid.IsEmpty(), sitr->second.roles, encounterMask, instanceGuid);
 
                     if (!groupGuid)
                         continue;
@@ -1162,11 +1228,17 @@ namespace lfg
                         if (mitr->guid == sitr->first) // leader already added
                             continue;
 
-                        guid = mitr->guid;
+                        if (Player* member = ObjectAccessor::FindConnectedPlayer(mitr->guid))
+                        {
+                            currInternalInfoMap[mitr->guid] =
+                                BuildRBInternalInfo(member, emptyComment, groupGuid, false, 0);
+                            continue;
+                        }
+
+                        // offline: cached level/class/race, other stats are kept from when last seen online
                         level = 1;
                         Class = 0;
                         race = 0;
-                        iLevel = 0.0f;
                         talents[0] = 0;
                         talents[1] = 0;
                         talents[2] = 0;
@@ -1176,23 +1248,48 @@ namespace lfg
                             Class = gpd->Class;
                             race = gpd->Race;
                         }
-                        Player* mplr = ObjectAccessor::FindConnectedPlayer(guid);
-                        if (mplr)
-                        {
-                            iLevel = mplr->GetAverageItemLevel();
-                            mplr->GetTalentTreePoints(talents);
-                        }
-                        currInternalInfoMap[mitr->guid] = RBInternalInfo(guid, emptyComment, false, groupGuid, 0, 0, ObjectGuid::Empty,
-                                                          (mplr ? 1 : 0), level, Class, race, iLevel,
-                                                          talents, 0, 0, 0, 0,
-                                                          0, 0, 0, 0, 0,
-                                                          0, 0, 0, 0, 0,
-                                                          0, 0, 0, 0, 0);
+                        currInternalInfoMap[mitr->guid] = RBInternalInfo(mitr->guid, emptyComment, false, groupGuid,
+                            0, 0, ObjectGuid::Empty, 0, level, Class, race, 0.0f,
+                            talents, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0);
                     }
                 }
 
                 _rbCopy.clear();
                 _rbCopy = currInternalInfoMap; // will be saved as prev at the end
+
+                RBInternalInfoMap& prevInternalInfoMap = RBInternalInfoStorePrev[team][dungeonId];
+
+                // offline players keep their previous stats (itemLevel, talents, area, etc.)
+                for (auto const& [prevGuid, prevInfo] : prevInternalInfoMap)
+                {
+                    RBInternalInfoMap::iterator currItr = _rbCopy.find(prevGuid);
+                    if (currItr != _rbCopy.end() && !currItr->second._online)
+                        currItr->second.CopyStats(prevInfo);
+                }
+
+                // The client frees a group's linked players when the group is removed, but removing a grouped
+                // player on its own leaves a dangling entry in the group's member list. So grouped players are
+                // never removed individually: a group that lost a member or changed leader is dropped and
+                // re-sent with all of its members.
+                _rbPrevGroups.clear();
+                _rbDroppedGroups.clear();
+                for (auto const& [prevGuid, prevInfo] : prevInternalInfoMap)
+                {
+                    if (!prevInfo.groupGuid)
+                        continue;
+
+                    if (prevInfo.isGroupLeader)
+                        _rbPrevGroups.insert(prevInfo.groupGuid);
+
+                    RBInternalInfoMap::const_iterator currItr = _rbCopy.find(prevGuid);
+                    bool unchanged = currItr != _rbCopy.end() && currItr->second.groupGuid == prevInfo.groupGuid
+                        && currItr->second.isGroupLeader == prevInfo.isGroupLeader;
+                    if (!unchanged)
+                        _rbDroppedGroups.insert(prevInfo.groupGuid);
+                }
 
                 // compare prev with curr to build difference packet
                 deletedCounter = 0;
@@ -1201,93 +1298,57 @@ namespace lfg
                 _rbBufferDeleted.clear();
                 _rbBufferGroups.clear();
                 _rbBufferPlayers.clear();
-                _rbDeletedGroups.clear();
-                _rbDeletedGroupsToErase.clear();
 
-                RBInternalInfoMap& prevInternalInfoMap = RBInternalInfoStorePrev[team][dungeonId];
-                RBInternalInfoMap::iterator iter, iterTmp;
-                for (RBInternalInfoMap::const_iterator sitr = prevInternalInfoMap.begin(); sitr != prevInternalInfoMap.end(); ++sitr)
+                for (ObjectGuid const& droppedGroup : _rbDroppedGroups)
                 {
-                    iter = currInternalInfoMap.find(sitr->first);
-                    if (iter == currInternalInfoMap.end()) // was -> isn't
-                    {
-                        if (sitr->second.isGroupLeader)
-                            _rbDeletedGroups.insert(sitr->second.groupGuid);
+                    ++deletedCounter;
+                    _rbBufferDeleted << droppedGroup;
+                }
 
+                for (auto const& [prevGuid, prevInfo] : prevInternalInfoMap)
+                {
+                    if (!prevInfo.groupGuid && !_rbCopy.contains(prevGuid))
+                    {
                         ++deletedCounter;
-                        _rbBufferDeleted << sitr->second.guid;
-                    }
-                    else // was -> is
-                    {
-                        if (sitr->second.isGroupLeader) // was a leader
-                        {
-                            if (!iter->second.isGroupLeader) // leader -> no longer a leader
-                                _rbDeletedGroups.insert(sitr->second.groupGuid);
-                            else if (sitr->second.groupGuid != iter->second.groupGuid) // leader -> leader of another group
-                            {
-                                _rbDeletedGroups.insert(sitr->second.groupGuid);
-                                _rbDeletedGroupsToErase.insert(iter->second.groupGuid);
-                                ++groupCounter;
-                                RBPacketAppendGroup(iter->second, _rbBufferGroups);
-                            }
-                            else if (sitr->second.comment != iter->second.comment || sitr->second.encounterMask != iter->second.encounterMask || sitr->second.instanceGuid != iter->second.instanceGuid) // leader -> nothing changed
-                            {
-                                ++groupCounter;
-                                RBPacketAppendGroup(iter->second, _rbBufferGroups);
-                            }
-                        }
-                        else if (iter->second.isGroupLeader) // wasn't a leader -> is a leader
-                        {
-                            _rbDeletedGroupsToErase.insert(iter->second.groupGuid);
-                            ++groupCounter;
-                            RBPacketAppendGroup(iter->second, _rbBufferGroups);
-                        }
-
-                        if (!iter->second._online) // if offline, copy previous stats (itemLevel, talents, area, etc.)
-                        {
-                            iterTmp = _rbCopy.find(sitr->first); // copied container is for building a full packet, so modify it there (currInternalInfoMap is erased)
-                            iterTmp->second.CopyStats(sitr->second);
-                            if (!sitr->second.PlayerSameAs(iterTmp->second)) // player info changed
-                            {
-                                ++playerCounter;
-                                RBPacketAppendPlayer(iterTmp->second, _rbBufferPlayers);
-                            }
-                        }
-                        else if (!sitr->second.PlayerSameAs(iter->second)) // player info changed
-                        {
-                            ++playerCounter;
-                            RBPacketAppendPlayer(iter->second, _rbBufferPlayers);
-                        }
-                        currInternalInfoMap.erase(iter);
+                        _rbBufferDeleted << prevGuid;
                     }
                 }
-                // left entries (new)
-                for (RBInternalInfoMap::const_iterator sitr = currInternalInfoMap.begin(); sitr != currInternalInfoMap.end(); ++sitr)
+
+                for (auto const& [currGuid, currInfo] : _rbCopy)
                 {
-                    if (sitr->second.isGroupLeader)
+                    if (!currInfo.isGroupLeader)
+                        continue;
+
+                    bool sendGroup = !_rbPrevGroups.contains(currInfo.groupGuid)
+                        || _rbDroppedGroups.contains(currInfo.groupGuid);
+                    if (!sendGroup)
                     {
-                        _rbDeletedGroupsToErase.insert(sitr->second.groupGuid);
+                        RBInternalInfoMap::const_iterator prevItr = prevInternalInfoMap.find(currGuid);
+                        sendGroup = prevItr == prevInternalInfoMap.end() || prevItr->second.comment != currInfo.comment
+                            || prevItr->second.encounterMask != currInfo.encounterMask
+                            || prevItr->second.instanceGuid != currInfo.instanceGuid;
+                    }
+
+                    if (sendGroup)
+                    {
                         ++groupCounter;
-                        RBPacketAppendGroup(sitr->second, _rbBufferGroups);
-                    }
-                    ++playerCounter;
-                    RBPacketAppendPlayer(sitr->second, _rbBufferPlayers);
-                }
-
-                if (!_rbDeletedGroupsToErase.empty())
-                {
-                    for (ObjectGuid const& toErase : _rbDeletedGroupsToErase)
-                    {
-                        _rbDeletedGroups.erase(toErase);
+                        RBPacketAppendGroup(currInfo, _rbBufferGroups);
                     }
                 }
 
-                if (!_rbDeletedGroups.empty())
+                for (auto const& [currGuid, currInfo] : _rbCopy)
                 {
-                    for (ObjectGuid const& deletedGroup : _rbDeletedGroups)
+                    RBInternalInfoMap::const_iterator prevItr = prevInternalInfoMap.find(currGuid);
+                    // new, freed together with its previous group, in a group re-sent without members, or changed
+                    bool sendPlayer = prevItr == prevInternalInfoMap.end()
+                        || (prevItr->second.groupGuid && _rbDroppedGroups.contains(prevItr->second.groupGuid))
+                        || (currInfo.groupGuid && _rbDroppedGroups.contains(currInfo.groupGuid))
+                        || !prevItr->second.PlayerSameAs(currInfo);
+
+                    if (sendPlayer)
                     {
-                        ++deletedCounter;
-                        _rbBufferDeleted << deletedGroup;
+                        ++playerCounter;
+                        RBPacketAppendPlayer(currInfo, _rbBufferPlayers);
                     }
                 }
 
@@ -1337,7 +1398,9 @@ namespace lfg
     void LFGMgr::RBPacketAppendPlayer(RBInternalInfo const& info, ByteBuffer& buffer)
     {
         buffer << info.guid;
-        uint32 flags = LFG_UPDATE_FLAG_CHARACTERINFO | LFG_UPDATE_FLAG_ROLES | LFG_UPDATE_FLAG_COMMENT | (info.groupGuid ? LFG_UPDATE_FLAG_GROUPGUID : LFG_UPDATE_FLAG_BINDED) | (info.isGroupLeader ? LFG_UPDATE_FLAG_GROUPLEADER : 0) | (!info.groupGuid || info.isGroupLeader ? LFG_UPDATE_FLAG_AREA : 0);
+        uint32 flags = LFG_UPDATE_FLAG_CHARACTERINFO | LFG_UPDATE_FLAG_ROLES | LFG_UPDATE_FLAG_COMMENT
+            | LFG_UPDATE_FLAG_AREA | (info.groupGuid ? LFG_UPDATE_FLAG_GROUPGUID : LFG_UPDATE_FLAG_BINDED)
+            | (info.isGroupLeader ? LFG_UPDATE_FLAG_GROUPLEADER : 0);
         buffer << (uint32)flags;
 
         if (flags & LFG_UPDATE_FLAG_CHARACTERINFO)
@@ -1360,9 +1423,9 @@ namespace lfg
             buffer << (uint32)info._agility;
             buffer << (uint32)info._health;
             buffer << (uint32)info._mana;
-            buffer << (uint32)info._online; // talentpoints, used as online/offline marker :D
-            buffer << (float)info._avgItemLevel; // avgitemlevel
-            buffer << (uint32)info._defenseSkill;
+            buffer << uint32(0); // gear rating, Blizzard's formula is unknown
+            buffer << (float)info._avgItemLevel;
+            buffer << (uint32)info._defenseRating;
             buffer << (uint32)info._dodgeRating;
             buffer << (uint32)info._blockRating;
             buffer << (uint32)info._parryRating;
@@ -1466,15 +1529,75 @@ namespace lfg
         {
             if (GetState(gguid) == LFG_STATE_QUEUED)
             {
-                SetState(gguid, LFG_STATE_NONE);
+                LfgState newState = GetLeaveQueueGroupState(this, gguid);
+                SetState(gguid, newState);
                 LfgGuidSet const& players = GetPlayers(gguid);
                 for (LfgGuidSet::const_iterator it = players.begin(); it != players.end(); ++it)
                 {
-                    SetState(*it, LFG_STATE_NONE);
+                    SetState(*it, newState);
                     SendLfgUpdateParty(*it, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
                 }
             }
         }
+    }
+
+    /**
+       Fails the role checks still unanswered at the given time: like any other failed role check, every member gets the
+       missing role update and the role check failed party update, and the leader the join result
+
+       @param[in]     currTime Current time, in seconds (GameTime::GetGameTime)
+    */
+    void LFGMgr::RemoveObsoleteRoleChecks(time_t currTime)
+    {
+        for (LfgRoleCheckContainer::iterator it = RoleChecksStore.begin(); it != RoleChecksStore.end();)
+        {
+            LfgRoleCheckContainer::iterator itRoleCheck = it++;
+            LfgRoleCheck& roleCheck = itRoleCheck->second;
+            if (currTime < roleCheck.cancelTime)
+                continue;
+
+            roleCheck.state = LFG_ROLECHECK_MISSING_ROLE;
+
+            for (auto const& [guid, roles] : roleCheck.roles)
+            {
+                RestoreState(guid, "Remove Obsolete RoleCheck");
+                SendLfgRoleCheckUpdate(guid, roleCheck, false);
+                if (guid == roleCheck.leader)
+                    SendLfgJoinResult(guid, LfgJoinResultData(LFG_JOIN_FAILED, LFG_ROLECHECK_MISSING_ROLE));
+
+                SendLfgUpdateParty(guid, LfgUpdateData(LFG_UPDATETYPE_ROLECHECK_FAILED));
+            }
+
+            RestoreState(itRoleCheck->first, "Remove Obsolete RoleCheck");
+            RoleChecksStore.erase(itRoleCheck);
+        }
+    }
+
+    /**
+       Begin the role check of a group joining the queue: no member has picked a role yet, then the leader's roles make
+       its first update.
+
+       @param[in]     gguid Group guid
+       @param[in]     leader Group leader guid
+       @param[in]     roles Leader selected roles
+       @param[in]     members Online group members, the leader included
+       @param[in]     dungeons Dungeons the group joins (expanded random dungeons)
+       @param[in]     rDungeonId Random dungeon id, 0 if none
+    */
+    void LFGMgr::BeginRoleCheck(ObjectGuid gguid, ObjectGuid leader, uint8 roles, LfgGuidSet const& members,
+        LfgDungeonSet const& dungeons, uint32 rDungeonId)
+    {
+        LfgRoleCheck& roleCheck = RoleChecksStore[gguid];
+        roleCheck.roles.clear(); // pussywizard: NEW rolecheck, not old one with trash data >_>
+        roleCheck.cancelTime = time_t(GameTime::GetGameTime().count()) + LFG_TIME_ROLECHECK;
+        roleCheck.state = LFG_ROLECHECK_DEFAULT;               // UpdateRoleCheck begins it with the leader's roles
+        roleCheck.leader = leader;
+        roleCheck.dungeons = dungeons;
+        roleCheck.rDungeonId = rDungeonId;
+        for (ObjectGuid const& member : members)
+            roleCheck.roles[member] = PLAYER_ROLE_NONE;
+
+        UpdateRoleCheck(gguid, leader, roles);
     }
 
     /**
@@ -1494,7 +1617,11 @@ namespace lfg
             return;
 
         LfgRoleCheck& roleCheck = itRoleCheck->second;
-        bool sendRoleChosen = roleCheck.state != LFG_ROLECHECK_DEFAULT && guid;
+        // The first update, from BeginRoleCheck, carries the leader's roles
+        bool firstUpdate = roleCheck.state == LFG_ROLECHECK_DEFAULT;
+
+        if (Player* player = guid ? ObjectAccessor::FindConnectedPlayer(guid) : nullptr)
+            roles = FilterClassRoles(player, roles);
 
         if (!guid)
             roleCheck.state = LFG_ROLECHECK_ABORTED;
@@ -1503,6 +1630,7 @@ namespace lfg
         else
         {
             roleCheck.roles[guid] = roles;
+            roleCheck.state = LFG_ROLECHECK_INITIALITING;
 
             // Check if all players have selected a role
             LfgRolesMap::const_iterator itRoles = roleCheck.roles.begin();
@@ -1521,6 +1649,11 @@ namespace lfg
         else
             dungeons = roleCheck.dungeons;
 
+        // The client announces the role check (chat line and sound) and shows the roles picked so far for every update
+        // flagged as its beginning: flag only the first one, and send no role chosen for the pick that update shows
+        bool beginning = firstUpdate && roleCheck.state == LFG_ROLECHECK_INITIALITING;
+        bool sendRoleChosen = guid && !beginning;
+
         LfgJoinResultData joinData = LfgJoinResultData(LFG_JOIN_FAILED, roleCheck.state);
         for (LfgRolesMap::const_iterator it = roleCheck.roles.begin(); it != roleCheck.roles.end(); ++it)
         {
@@ -1529,7 +1662,7 @@ namespace lfg
             if (sendRoleChosen)
                 SendLfgRoleChosen(pguid, guid, roles);
 
-            SendLfgRoleCheckUpdate(pguid, roleCheck);
+            SendLfgRoleCheckUpdate(pguid, roleCheck, beginning);
             switch (roleCheck.state)
             {
                 case LFG_ROLECHECK_INITIALITING:
@@ -1663,6 +1796,23 @@ namespace lfg
         if ((tank + healer + damage) == uint8(groles.size()))
             return (8 * tank + 4 * healer + damage);
         return 0;
+    }
+
+    uint8 LFGMgr::FilterClassRoles(Player const* player, uint8 roles)
+    {
+        constexpr uint32 tankClasses = (1 << (CLASS_WARRIOR - 1)) | (1 << (CLASS_PALADIN - 1))
+            | (1 << (CLASS_DEATH_KNIGHT - 1)) | (1 << (CLASS_DRUID - 1));
+        constexpr uint32 healerClasses = (1 << (CLASS_PALADIN - 1)) | (1 << (CLASS_PRIEST - 1))
+            | (1 << (CLASS_SHAMAN - 1)) | (1 << (CLASS_DRUID - 1));
+
+        roles &= PLAYER_ROLE_LEADER | PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE;
+        if (!(player->getClassMask() & tankClasses))
+            roles &= ~PLAYER_ROLE_TANK;
+
+        if (!(player->getClassMask() & healerClasses))
+            roles &= ~PLAYER_ROLE_HEALER;
+
+        return roles;
     }
 
     /**
@@ -1849,15 +1999,14 @@ namespace lfg
 
                 // Add the cooldown spell if queued for a random dungeon
                 // xinef: add aura
-                if ((randomDungeon || selectedRandomLfgDungeon(player->GetGUID())) && !player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN))
-                {
+                bool const selectedRandomDungeon = selectedRandomLfgDungeon(player->GetGUID());
+                if (selectedRandomDungeon)
                     randomDungeon = true;
-                    // if player is debugging, don't add dungeon cooldown
-                    if (!m_Testing)
-                    {
-                        player->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, player);
-                    }
-                }
+
+                // if player is debugging, don't add dungeon cooldown
+                if (ShouldApplyDungeonCooldown(selectedRandomDungeon, m_Testing,
+                        player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN)))
+                    player->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, player);
 
                 if (player->GetMapId() == uint32(dungeon->map))
                 {
@@ -1959,24 +2108,25 @@ namespace lfg
         time_t joinTime = GameTime::GetGameTime().count();
 
         LFGQueue& queue = GetQueue(guid);
-        LfgUpdateData updateData = LfgUpdateData(LFG_UPDATETYPE_GROUP_FOUND);
         for (LfgProposalPlayerContainer::const_iterator it = proposal.players.begin(); it != proposal.players.end(); ++it)
         {
             ObjectGuid pguid = it->first;
             ObjectGuid gguid = it->second.group;
-            uint32 dungeonId = (*GetSelectedDungeons(pguid).begin());
+            LfgDungeonSet const& selectedDungeons = GetSelectedDungeons(pguid);
+            uint32 dungeonId = !selectedDungeons.empty() ? *selectedDungeons.begin() : proposal.dungeonId;
             int32 waitTime = -1;
             if (sendUpdate)
                 SendLfgUpdateProposal(pguid, proposal);
 
+            LfgUpdateData updateData = LfgUpdateData(LFG_UPDATETYPE_GROUP_FOUND);
             if (gguid)
             {
-                waitTime = int32((joinTime - queue.GetJoinTime(gguid)) / IN_MILLISECONDS);
+                waitTime = int32(joinTime - queue.GetJoinTime(gguid));
                 SendLfgUpdateParty(pguid, updateData);
             }
             else
             {
-                waitTime = int32((joinTime - queue.GetJoinTime(pguid)) / IN_MILLISECONDS);
+                waitTime = int32(joinTime - queue.GetJoinTime(pguid));
                 SendLfgUpdatePlayer(pguid, updateData);
             }
             updateData.updateType = LFG_UPDATETYPE_REMOVED_FROM_QUEUE;
@@ -2031,12 +2181,22 @@ namespace lfg
                 if (it->second.accept == LFG_ANSWER_PENDING)
                     it->second.accept = LFG_ANSWER_DENY;
 
-        // pussywizard: add cooldown for not accepting (after 40 secs) or declining
+        // Penalize declines and timeouts, including players who disconnected during the proposal.
         for (LfgProposalPlayerContainer::iterator it = proposal.players.begin(); it != proposal.players.end(); ++it)
             if (it->second.accept == LFG_ANSWER_DENY)
+            {
+                PlayersStore[it->first].SetDeclineCooldown(GameTime::GetGameTime().count() + LFG_TIME_DECLINE_COOLDOWN);
                 if (Player* plr = ObjectAccessor::FindPlayer(it->first))
+                {
+                    // Do not shorten an existing random-run cooldown.
+                    if (Aura* aura = plr->GetAura(LFG_SPELL_DUNGEON_COOLDOWN))
+                        if (aura->GetDuration() >= LFG_TIME_DECLINE_COOLDOWN * IN_MILLISECONDS)
+                            continue;
+
                     if (Aura* aura = plr->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, plr))
-                        aura->SetDuration(150 * IN_MILLISECONDS);
+                        aura->SetDuration(LFG_TIME_DECLINE_COOLDOWN * IN_MILLISECONDS);
+                }
+            }
 
         // Mark players/groups to be removed
         LfgGuidSet toRemove;
@@ -2178,21 +2338,38 @@ namespace lfg
             return;
 
         boot.votes[guid] = LfgAnswer(accept);
+        CheckBoot(gguid);
+    }
 
-        uint8 votesNum = 0;
+    // Ends the vote once it has passed or cannot pass anymore
+    void LFGMgr::CheckBoot(ObjectGuid gguid)
+    {
+        LfgPlayerBootContainer::iterator itBoot = BootsStore.find(gguid);
+        if (itBoot == BootsStore.end())
+            return;
+
+        LfgPlayerBoot& boot = itBoot->second;
         uint8 agreeNum = 0;
+        uint8 denyNum = 0;
         for (LfgAnswerContainer::const_iterator itVotes = boot.votes.begin(); itVotes != boot.votes.end(); ++itVotes)
         {
-            if (itVotes->second != LFG_ANSWER_PENDING)
+            switch (itVotes->second)
             {
-                ++votesNum;
-                if (itVotes->second == LFG_ANSWER_AGREE)
+                case LFG_ANSWER_PENDING:
+                    break;
+                case LFG_ANSWER_AGREE:
                     ++agreeNum;
+                    break;
+                case LFG_ANSWER_DENY:
+                    ++denyNum;
+                    break;
             }
         }
 
-        // if we don't have enough votes (agree or deny) do nothing
-        if (agreeNum < LFG_GROUP_KICK_VOTES_NEEDED && (votesNum - agreeNum) < LFG_GROUP_KICK_VOTES_NEEDED)
+        // if the vote can still pass and has not passed yet do nothing
+        bool const hasTarget = boot.votes.contains(boot.victim);
+        if (hasTarget && agreeNum < LFG_GROUP_KICK_VOTES_NEEDED &&
+            (boot.votes.size() - denyNum) >= LFG_GROUP_KICK_VOTES_NEEDED)
             return;
 
         // Send update info to all players
@@ -2200,22 +2377,21 @@ namespace lfg
         for (LfgAnswerContainer::const_iterator itVotes = boot.votes.begin(); itVotes != boot.votes.end(); ++itVotes)
         {
             ObjectGuid pguid = itVotes->first;
+            SetState(pguid, LFG_STATE_DUNGEON);
             if (pguid != boot.victim)
-            {
-                SetState(pguid, LFG_STATE_DUNGEON);
                 SendLfgBootProposalUpdate(pguid, boot);
-            }
         }
 
         SetState(gguid, LFG_STATE_DUNGEON);
-        if (agreeNum == LFG_GROUP_KICK_VOTES_NEEDED)           // Vote passed - Kick player
+        ObjectGuid const victim = boot.victim;
+        BootsStore.erase(itBoot);
+        if (hasTarget && agreeNum == LFG_GROUP_KICK_VOTES_NEEDED) // Vote passed - Kick player
         {
             if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
-                Player::RemoveFromGroup(group, boot.victim, GROUP_REMOVEMETHOD_KICK_LFG);
+                Player::RemoveFromGroup(group, victim, GROUP_REMOVEMETHOD_KICK_LFG);
 
             DecreaseKicksLeft(gguid);
         }
-        BootsStore.erase(itBoot);
     }
 
     /**
@@ -2330,6 +2506,18 @@ namespace lfg
             return;
         }
 
+        // An open kick vote ends with the dungeon. Its result would set the old state again
+        if (auto itBoot = BootsStore.find(gguid); itBoot != BootsStore.end())
+        {
+            LfgPlayerBoot& boot = itBoot->second;
+            boot.inProgress = false;
+            for (auto const& [guid, answer] : boot.votes)
+                if (guid != boot.victim)
+                    SendLfgBootProposalUpdate(guid, boot);
+
+            BootsStore.erase(itBoot);
+        }
+
         SetState(gguid, LFG_STATE_FINISHED_DUNGEON);
         _SaveToDB(gguid); // pussywizard
 
@@ -2403,21 +2591,20 @@ namespace lfg
                 continue;
 
             // if we can take the quest, means that we haven't done this kind of "run", IE: First Heroic Random of Day.
-            if (player->CanRewardQuest(quest, false))
-                player->RewardQuest(quest, 0, nullptr, false, true);
-            else
+            if (!player->CanRewardQuest(quest, false))
             {
                 done = true;
                 quest = sObjectMgr->GetQuestTemplate(reward->otherQuest);
                 if (!quest)
                     continue;
-                // we give reward without informing client (retail does this)
-                player->RewardQuest(quest, 0, nullptr, false, true);
             }
+
+            LfgPlayerRewardData data(player, dungeon->Entry(), GetDungeon(gguid, false), done, quest);
+            // we give reward without informing client (retail does this)
+            player->RewardQuest(quest, 0, nullptr, false, true);
 
             // Give rewards
             LOG_DEBUG("lfg", "LFGMgr::FinishDungeon: [{}] done dungeon {}, {} previously done.", player->GetGUID().ToString(), GetDungeon(gguid), done ? " " : " not");
-            LfgPlayerRewardData data = LfgPlayerRewardData(dungeon->Entry(), GetDungeon(gguid, false), done, quest);
             player->GetSession()->SendLfgPlayerReward(data);
         }
     }
@@ -2659,6 +2846,7 @@ namespace lfg
     void LFGMgr::RemoveGroupData(ObjectGuid guid)
     {
         LOG_DEBUG("lfg", "LFGMgr::RemoveGroupData: [{}]", guid.ToString());
+        BootsStore.erase(guid);
         LfgGroupDataContainer::iterator it = GroupsStore.find(guid);
         if (it == GroupsStore.end())
             return;
@@ -2686,6 +2874,12 @@ namespace lfg
 
     uint8 LFGMgr::RemovePlayerFromGroup(ObjectGuid gguid, ObjectGuid guid)
     {
+        if (auto boot = BootsStore.find(gguid); boot != BootsStore.end())
+        {
+            boot->second.votes.erase(guid);
+            CheckBoot(gguid);
+        }
+
         return GroupsStore[gguid].RemovePlayer(guid);
     }
 
@@ -2767,10 +2961,10 @@ namespace lfg
             player->GetSession()->SendLfgRoleChosen(pguid, roles);
     }
 
-    void LFGMgr::SendLfgRoleCheckUpdate(ObjectGuid guid, LfgRoleCheck const& roleCheck)
+    void LFGMgr::SendLfgRoleCheckUpdate(ObjectGuid guid, LfgRoleCheck const& roleCheck, bool beginning)
     {
         if (Player* player = ObjectAccessor::FindConnectedPlayer(guid))
-            player->GetSession()->SendLfgRoleCheckUpdate(roleCheck);
+            player->GetSession()->SendLfgRoleCheckUpdate(roleCheck, beginning);
     }
 
     void LFGMgr::SendLfgUpdatePlayer(ObjectGuid guid, LfgUpdateData const& data)
@@ -2949,9 +3143,13 @@ namespace lfg
         for (lfg::LFGDungeonContainer::const_iterator itr = LfgDungeonStore.begin(); itr != LfgDungeonStore.end(); ++itr)
         {
             lfg::LFGDungeonData const& dungeon = itr->second;
-            if ((dungeon.type == lfg::LFG_TYPE_RANDOM || (dungeon.seasonal && sLFGMgr->IsSeasonActive(dungeon.id)))
-                    && dungeon.expansion <= expansion && dungeon.minlevel <= level && level <= dungeon.maxlevel)
-                randomDungeons.insert(dungeon.Entry());
+            if ((dungeon.type == lfg::LFG_TYPE_RANDOM || (dungeon.seasonal && sLFGMgr->IsSeasonActive(dungeon.id))) &&
+                dungeon.expansion <= expansion)
+            {
+                auto [minLevel, maxLevel] = GetDungeonLevelRange(dungeon, expansion);
+                if (minLevel <= level && level <= maxLevel)
+                    randomDungeons.insert(dungeon.Entry());
+            }
         }
         return randomDungeons;
     }

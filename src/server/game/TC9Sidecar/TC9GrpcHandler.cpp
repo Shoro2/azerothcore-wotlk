@@ -18,9 +18,39 @@
 #include "TC9GrpcHandler.h"
 #include "Bag.h"
 #include "BattlegroundMgr.h"
+#include "DatabaseEnv.h"
+#include "DBCStores.h"
+#include "Errors.h"
 #include "Item.h"
+#include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
+#include <future>
+
+namespace
+{
+// The sidecar acts on the reply right away, so the change must be committed before the handler returns.
+// Queued rather than direct, so it can't overtake an older queued save of the player (one async worker, the default).
+void CommitBeforeReply(CharacterDatabaseTransaction trans)
+{
+    TransactionCallback commit = CharacterDatabase.AsyncCommitTransaction(trans);
+
+    bool committed = false;
+    try
+    {
+        committed = commit.m_future.get();
+    }
+    catch (std::future_error const& e)
+    {
+        LOG_ERROR("server.tc9", "Player save for the sidecar was dropped: {}", e.what());
+        return;
+    }
+
+    if (!committed)
+        LOG_ERROR("server.tc9", "Player save for the sidecar failed to commit");
+}
+} // namespace
 
 GetPlayerItemsByGuidsResponse ToCloud9GrpcHandler::GetPlayerItemsByGuids(uint64 playerGuid, uint64* items, int itemsLen)
 {
@@ -52,6 +82,9 @@ GetPlayerItemsByGuidsResponse ToCloud9GrpcHandler::GetPlayerItemsByGuids(uint64 
 
     // Don't forget to delete on "that" side.
     PlayerItem* itemsResult = static_cast<PlayerItem *>(malloc(sizeof(PlayerItem) * itemsFound));
+    if (itemsFound > 0 && !itemsResult)
+        ABORT("Failed to allocate the player items list for the sidecar");
+
     int itemsResultsItr = 0;
     for (int i = 0; i < itemsLen; i++)
     {
@@ -74,6 +107,9 @@ GetPlayerItemsByGuidsResponse ToCloud9GrpcHandler::GetPlayerItemsByGuids(uint64 
 
         // Don't forget to delete on "that" side.
         char *text = (char*)malloc(sizeof(char) * (pItem->GetText().length() + 1));
+        if (!text)
+            ABORT("Failed to allocate the item text for the sidecar");
+
         strcpy(text, pItem->GetText().c_str());
         item.text = text;
 
@@ -138,11 +174,13 @@ RemoveItemsWithGuidsFromPlayerResponse ToCloud9GrpcHandler::RemoveItemsWithGuids
     if (itemsFound > 0)
     {
         player->SaveInventoryAndGoldToDB(trans);
-        CharacterDatabase.CommitTransaction(trans);
+        CommitBeforeReply(trans);
     }
 
-    // Don't forget to delete on "that" side.
     uint64_t* itemsResult = (uint64_t*)malloc(sizeof(uint64_t) * itemsFound);
+    if (itemsFound > 0 && !itemsResult)
+        ABORT("Failed to allocate the removed items list for the sidecar");
+
     int itemsResultsItr = 0;
     for (int i = 0; i < itemsLen; i++)
     {
@@ -197,7 +235,7 @@ PlayerItemErrorCode ToCloud9GrpcHandler::AddExistingItemToPlayer(AddExistingItem
 
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     player->SaveInventoryAndGoldToDB(trans);
-    CharacterDatabase.CommitTransaction(trans);
+    CommitBeforeReply(trans);
 
     return PlayerItemErrorCodeNoError;
 }
@@ -235,6 +273,10 @@ ModifyMoneyForPlayerResponse ToCloud9GrpcHandler::ModifyMoneyForPlayer(uint64 pl
         resp.newMoneyValue = player->GetMoney();
         return resp;
     }
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->SaveGoldToDB(trans);
+    CommitBeforeReply(trans);
 
     ModifyMoneyForPlayerResponse resp;
     resp.errorCode = PlayerMoneyErrorCodeNoError;

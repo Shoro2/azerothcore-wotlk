@@ -20,9 +20,9 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TotemPackets.h"
 
 Totem::Totem(SummonPropertiesEntry const* properties, ObjectGuid owner) : Minion(properties, owner)
 {
@@ -54,28 +54,14 @@ void Totem::Update(uint32 time)
 
 void Totem::InitStats(uint32 duration)
 {
-    // client requires SMSG_TOTEM_CREATED to be sent before adding to world and before removing old totem
     // Xinef: Set level for Unit totems
     if (Unit* owner = ObjectAccessor::GetUnit(*this, m_owner))
     {
         uint32 slot = m_Properties->Slot;
         if (owner->IsPlayer() && slot >= SUMMON_SLOT_TOTEM_FIRE && slot < MAX_TOTEM_SLOT)
         {
-            // Non-totem creatures (e.g. Cultist tentacles) also use totem summon slots for the
-            // one-per-slot rule, but announcing them as totems puts them in the client's totem bar,
-            // where it colours their plate as an enemy totem. Only real totems are announced.
-            // FL: the announcement is withheld only for the Ascension classes; whatever a stock-class
-            // player summons into a totem slot is announced exactly as before.
             bool const isTotem = GetCreatureType() == CREATURE_TYPE_TOTEM;
-            if (isTotem || !IsAscensionClass(owner->getClass()))
-            {
-                WorldPackets::Totem::TotemCreated data;
-                data.Totem = GetGUID();
-                data.Slot = slot - SUMMON_SLOT_TOTEM_FIRE;
-                data.Duration = duration;
-                data.SpellID = GetUInt32Value(UNIT_CREATED_BY_SPELL);
-                owner->ToPlayer()->SendDirectMessage(data.Write());
-            }
+            SendTotemCreated(owner->ToPlayer(), duration);
 
             // Keep the template model and scale of non-totem creatures; only actual totems use racial models.
             if (isTotem)
@@ -173,7 +159,7 @@ void Totem::UnSummon(Milliseconds msTime)
             player->SendAutoRepeatCancel(this);
 
             if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(GetUInt32Value(UNIT_CREATED_BY_SPELL)))
-                player->SendCooldownEvent(spell, 0, nullptr, false);
+                player->GetSpellHistory()->SendCooldownEvent(spell, 0, nullptr, false);
 
             if (Group* group = player->GetGroup())
             {

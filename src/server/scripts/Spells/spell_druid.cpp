@@ -18,11 +18,17 @@
 #include "Containers.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
+#include "Random.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
+#include "TemporarySummon.h"
+#include <algorithm>
+#include <cmath>
 /*
  * Scripts for spells with SPELLFAMILY_DRUID and SPELLFAMILY_GENERIC spells used by druid players.
  * Ordered alphabetically using scriptname.
@@ -639,6 +645,12 @@ class spell_dru_lifebloom : public AuraScript
 {
     PrepareAuraScript(spell_dru_lifebloom);
 
+    enum Spells
+    {
+        SPELL_DRUID_AURA_OF_DESPAIR_1 = 62692,
+        SPELL_DRUID_AURA_OF_DESPAIR_2 = 64848
+    };
+
     bool Validate(SpellInfo const* /*spell*/) override
     {
         return ValidateSpellInfo({ SPELL_DRUID_LIFEBLOOM_FINAL_HEAL, SPELL_DRUID_LIFEBLOOM_ENERGIZE });
@@ -659,8 +671,12 @@ class spell_dru_lifebloom : public AuraScript
         {
             healAmount = caster->SpellHealingBonusDone(GetTarget(), finalHeal, healAmount, HEAL, aurEff->GetEffIndex(), 0.0f, stack);
             healAmount = GetTarget()->SpellHealingBonusTaken(caster, finalHeal, healAmount, HEAL, stack);
+
             // restore mana
-            int32 returnmana = (GetSpellInfo()->ManaCostPercentage * caster->GetCreateMana() / 100) * stack / 2;
+            int32 returnmana = GetSpellInfo()->ManaCostPercentage * caster->GetCreateMana() * stack / 100 / 2;
+            if (caster->HasAnyAuras(SPELL_DRUID_AURA_OF_DESPAIR_1, SPELL_DRUID_AURA_OF_DESPAIR_2))
+                returnmana /= 2;
+
             caster->CastCustomSpell(caster, SPELL_DRUID_LIFEBLOOM_ENERGIZE, &returnmana, nullptr, nullptr, true, nullptr, aurEff, GetCasterGUID());
         }
         GetTarget()->CastCustomSpell(GetTarget(), SPELL_DRUID_LIFEBLOOM_FINAL_HEAL, &healAmount, nullptr, nullptr, true, nullptr, aurEff, GetCasterGUID());
@@ -683,6 +699,9 @@ class spell_dru_lifebloom : public AuraScript
 
                     // mana amount
                     int32 mana = CalculatePct(caster->GetCreateMana(), GetSpellInfo()->ManaCostPercentage) * dispelInfo->GetRemovedCharges() / 2;
+                    if (caster->HasAnyAuras(SPELL_DRUID_AURA_OF_DESPAIR_1, SPELL_DRUID_AURA_OF_DESPAIR_2))
+                        mana /= 2;
+
                     caster->CastCustomSpell(caster, SPELL_DRUID_LIFEBLOOM_ENERGIZE, &mana, nullptr, nullptr, true, nullptr, nullptr, GetCasterGUID());
                 }
                 target->CastCustomSpell(target, SPELL_DRUID_LIFEBLOOM_FINAL_HEAL, &healAmount, nullptr, nullptr, true, nullptr, nullptr, GetCasterGUID());
@@ -1243,7 +1262,7 @@ class spell_dru_berserk : public SpellScript
 
             // reset dire bear maul cd
             for (auto& i : DireMaul)
-                caster->ToPlayer()->RemoveSpellCooldown(i, true);
+                caster->ToPlayer()->GetSpellHistory()->ResetCooldown(i, true);
         }
     }
 
@@ -1416,14 +1435,14 @@ class spell_dru_leader_of_the_pack : public AuraScript
             return;
 
         // 6 second internal cooldown
-        if (target->IsPlayer() && target->ToPlayer()->HasSpellCooldown(SPELL_DRUID_LEADER_OF_THE_PACK_HEAL))
+        if (target->IsPlayer() && target->ToPlayer()->GetSpellHistory()->HasCooldown(SPELL_DRUID_LEADER_OF_THE_PACK_HEAL))
             return;
 
         int32 bp = target->CountPctFromMaxHealth(healAmount);
         target->CastCustomSpell(SPELL_DRUID_LEADER_OF_THE_PACK_HEAL, SPELLVALUE_BASE_POINT0, bp, target, true, nullptr, aurEff);
 
         if (target->IsPlayer())
-            target->ToPlayer()->AddSpellCooldown(SPELL_DRUID_LEADER_OF_THE_PACK_HEAL, 0, 6 * IN_MILLISECONDS);
+            target->ToPlayer()->GetSpellHistory()->AddCooldown(SPELL_DRUID_LEADER_OF_THE_PACK_HEAL, 0, 6s);
 
         // Improved Leader of the Pack - mana regen (only for self-cast aura)
         if (aurEff->GetCasterGUID() == target->GetGUID())
@@ -1511,8 +1530,8 @@ class spell_dru_eclipse : public AuraScript
         if (target->HasAura(SPELL_DRUID_ECLIPSE_LUNAR) || target->HasAura(SPELL_DRUID_ECLIPSE_SOLAR))
             return false;
 
-        // Check proc chance (60% for Wrath, 100% for Starfire)
-        if (!roll_chance_f(GetSpellInfo()->ProcChance * (isWrathSpell ? 0.6f : 1.0f)))
+        // The proc system rolls the chance of the talent, Wrath has 60% of it
+        if (isWrathSpell && !roll_chance_i(60))
             return false;
 
         return true;
@@ -2066,23 +2085,47 @@ class spell_dru_wild_growth_aura : public AuraScript
         return ValidateSpellInfo({ SPELL_DRUID_RESTORATION_T10_2P_BONUS });
     }
 
-    void SetTickHeal(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
+    int32 CalcTickAmount(uint32 tickNumber) const
     {
-        _baseTick = amount;
-        if (Unit* caster = GetCaster())
+        float const offset = _firstTickBonus - _tickReduction * float(tickNumber - 1);
+        return std::max<int32>(0, int32(std::lround(_baseTick + offset)));
+    }
+
+    void SetTickHeal(AuraEffect const* aurEff, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        _baseTick = float(amount);
+
+        int32 const totalTicks = aurEff->GetTotalTicks();
+        if (totalTicks <= 0)
+        {
+            _firstTickBonus = 0.0f;
+            _tickReduction = 0.0f;
+            return;
+        }
+
+        // The heal drops with each tick by a part of the base heal, spell power does not change it
+        float baseHeal = float(aurEff->GetOldAmount());
+        Unit* caster = GetCaster();
+        if (caster)
+        {
+            baseHeal *= aurEff->GetPctMods();
+            if (Player* modOwner = caster->GetSpellModOwner())
+                modOwner->ApplySpellMod(GetId(), SPELLMOD_DOT, baseHeal);
+        }
+
+        float const baseStep = baseHeal / float(totalTicks);
+        float reduction = baseStep;
+        if (caster)
             if (AuraEffect const* bonus = caster->GetAuraEffect(SPELL_DRUID_RESTORATION_T10_2P_BONUS, EFFECT_0))
-                AddPct(_baseReduction, -bonus->GetAmount());
+                AddPct(reduction, -bonus->GetAmount());
+
+        _firstTickBonus = float(totalTicks - 1) * 0.5f * baseStep;
+        _tickReduction = reduction;
     }
 
     void HandleTickUpdate(AuraEffect* aurEff)
     {
-        // Wild Growth = first tick gains a 6% bonus, reduced by 2% each tick
-        float reduction = _baseReduction;
-        reduction *= (aurEff->GetTickNumber() - 1);
-
-        float const bonus = 6.f - reduction;
-        int32 const amount = int32(_baseTick + CalculatePct(_baseTick, bonus));
-        aurEff->SetAmount(amount);
+        aurEff->SetAmount(CalcTickAmount(aurEff->GetTickNumber()));
     }
 
     void Register() override
@@ -2091,8 +2134,10 @@ class spell_dru_wild_growth_aura : public AuraScript
         OnEffectUpdatePeriodic += AuraEffectUpdatePeriodicFn(spell_dru_wild_growth_aura::HandleTickUpdate, EFFECT_0, SPELL_AURA_PERIODIC_HEAL);
     }
 
-    float _baseTick = 0.f;
-    float _baseReduction = 2.f;
+private:
+    float _baseTick = 0.0f;
+    float _firstTickBonus = 0.0f;
+    float _tickReduction = 0.0f;
 };
 
 void AddSC_druid_spell_scripts()

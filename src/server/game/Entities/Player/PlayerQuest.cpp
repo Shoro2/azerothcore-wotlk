@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "ConditionMgr.h"
 #include "CreatureAI.h"
 #include "DisableMgr.h"
 #include "GameEventMgr.h"
@@ -24,6 +25,7 @@
 #include "GossipDef.h"
 #include "LocalLevelScaling.h"
 #include "Group.h"
+#include "Mail.h"
 #include "MapMgr.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -33,8 +35,11 @@
 #include "ScriptMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "WorldConfig.h"
 #include "WorldSession.h"
 #include "WorldTierMgr.h"
+#include <algorithm>
+#include <iterator>
 
 /*********************************************************/
 /***                    QUEST SYSTEM                   ***/
@@ -187,25 +192,25 @@ void Player::SendPreparedQuest(ObjectGuid guid)
             }
             else
             {
-                qe = gossiptext->Options[0].Emotes[0];
+                GossipTextOption const& option = gossiptext->Options[0];
+                qe = option.Emotes[0];
 
-                if (!gossiptext->Options[0].Text_0.empty())
+                LocaleConstant locale = GetSession()->GetSessionDbLocaleIndex();
+
+                if (BroadcastText const* bct = sObjectMgr->GetBroadcastText(option.BroadcastTextID))
                 {
-                    title = gossiptext->Options[0].Text_0;
+                    title = bct->GetText(locale, GENDER_MALE, true);
 
-                    int loc_idx = GetSession()->GetSessionDbLocaleIndex();
-                    if (loc_idx >= 0)
-                        if (NpcTextLocale const* npcTextLocale = sObjectMgr->GetNpcTextLocale(textid))
-                            ObjectMgr::GetLocaleString(npcTextLocale->Text_0[0], loc_idx, title);
+                    if (title.empty())
+                        title = bct->GetText(locale, GENDER_FEMALE, true);
                 }
                 else
                 {
-                    title = gossiptext->Options[0].Text_1;
+                    bool const useMaleText = !option.Text_0.empty();
+                    title = useMaleText ? option.Text_0 : option.Text_1;
 
-                    int loc_idx = GetSession()->GetSessionDbLocaleIndex();
-                    if (loc_idx >= 0)
-                        if (NpcTextLocale const* npcTextLocale = sObjectMgr->GetNpcTextLocale(textid))
-                            ObjectMgr::GetLocaleString(npcTextLocale->Text_1[0], loc_idx, title);
+                    if (NpcTextLocale const* npcTextLocale = sObjectMgr->GetNpcTextLocale(textid))
+                        ObjectMgr::GetLocaleString(useMaleText ? npcTextLocale->Text_0[0] : npcTextLocale->Text_1[0], locale, title);
                 }
             }
         }
@@ -253,11 +258,11 @@ bool Player::CanSeeStartQuest(Quest const* quest)
 {
     if (!sDisableMgr->IsDisabledFor(DISABLE_TYPE_QUEST, quest->GetQuestId(), this) && SatisfyQuestClass(quest, false) && SatisfyQuestRace(quest, false) &&
         SatisfyQuestSkill(quest, false) && SatisfyQuestExclusiveGroup(quest, false) && SatisfyQuestReputation(quest, false) &&
-        SatisfyQuestPreviousQuest(quest, false) && SatisfyQuestNextChain(quest, false) &&
+        SatisfyQuestPreviousQuest(quest, false) && SatisfyQuestTimed(quest, false) && SatisfyQuestNextChain(quest, false) &&
         SatisfyQuestPrevChain(quest, false) && SatisfyQuestBreadcrumb(quest, false) && SatisfyQuestDay(quest, false) && SatisfyQuestWeek(quest, false) &&
         SatisfyQuestMonth(quest, false) && SatisfyQuestSeasonal(quest, false))
     {
-        return GetLevel() + sWorld->getIntConfig(CONFIG_QUEST_HIGH_LEVEL_HIDE_DIFF) >= quest->GetMinLevel();
+        return GetLevel() + sWorld->getIntConfig(CONFIG_QUEST_HIGH_LEVEL_HIDE_DIFF) >= GetQuestMinLevel(quest);
     }
 
     return false;
@@ -493,8 +498,8 @@ static uint32 FactionRewardItem(Player const* player, uint32 itemId)
     if (!proto || !proto->InventoryType)
         return itemId;
 
-    bool const wrong = ((proto->Flags2 & ITEM_FLAG2_FACTION_ALLIANCE) && player->GetTeamId() != TEAM_ALLIANCE)
-        || ((proto->Flags2 & ITEM_FLAG2_FACTION_HORDE) && player->GetTeamId() != TEAM_HORDE);
+    bool const wrong = (proto->HasFlag2(ITEM_FLAG2_FACTION_ALLIANCE) && player->GetTeamId() != TEAM_ALLIANCE)
+        || (proto->HasFlag2(ITEM_FLAG2_FACTION_HORDE) && player->GetTeamId() != TEAM_HORDE);
     if (!wrong)
         return itemId;
 
@@ -700,6 +705,14 @@ void Player::IncompleteQuest(uint32 quest_id)
 {
     if (quest_id)
     {
+        // Failing a quest takes its items away, it has to stay failed. A timed quest that was complete in time could
+        // not be completed again
+        Quest const* quest = sObjectMgr->GetQuestTemplate(quest_id);
+        QuestStatus const status = GetQuestStatus(quest_id);
+        if (status == QUEST_STATUS_FAILED || (status == QUEST_STATUS_COMPLETE && quest
+            && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED) && m_QuestStatus[quest_id].Timer == 0))
+            return;
+
         SetQuestStatus(quest_id, QUEST_STATUS_INCOMPLETE);
 
         uint16 log_slot = FindQuestSlot(quest_id);
@@ -803,15 +816,16 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     uint32 XP = rewarded ? 0 : CalculateQuestRewardXP(quest);
 
     sScriptMgr->OnPlayerQuestComputeXP(this, quest, XP);
+    uint32 paidXP = 0;
     int32 moneyRew = 0;
-    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
+    if (IsQuestXPPaidAsMoney())
     {
         moneyRew = sWorldTierMgr->GetQuestMoneyMaxLevel(this, quest);
     }
     else
     {
         sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST);
-        GiveXP(XP, nullptr, 1.0f, isLFGReward);
+        paidXP = GiveXP(XP, nullptr, 1.0f, isLFGReward);
     }
 
     // Give player extra money if GetRewOrReqMoney > 0 and get ReqMoney if negative
@@ -890,7 +904,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     SetRewardedQuest(quest_id);
 
     if (announce)
-        SendQuestReward(quest, XP);
+        SendQuestReward(quest, paidXP, moneyRew);
 
     // cast spells after mark quest complete (some spells have quest completed state requirements in spell_area data)
     if (quest->GetRewSpellCast() > 0)
@@ -955,8 +969,13 @@ void Player::FailQuest(uint32 questId)
     if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
     {
         QuestStatus qStatus = GetQuestStatus(questId);
+        // a timed quest that was complete from the start fails when its time runs out
+        bool const startedComplete = qStatus == QUEST_STATUS_COMPLETE && m_QuestStatus[questId].Timer == 0
+            && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED)
+            && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_COMPLETED_AT_START);
         // xinef: if quest is marked as failed, dont do it again
-        if ((qStatus != QUEST_STATUS_INCOMPLETE) && (!quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_CAN_FAIL_IN_ANY_STATE)))
+        if ((qStatus != QUEST_STATUS_INCOMPLETE) && !startedComplete
+            && (!quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_CAN_FAIL_IN_ANY_STATE)))
             return;
 
         SetQuestStatus(questId, QUEST_STATUS_FAILED);
@@ -966,18 +985,22 @@ void Player::FailQuest(uint32 questId)
         if (log_slot < MAX_QUEST_LOG_SIZE)
         {
             SetQuestSlotTimer(log_slot, 1);
+            RemoveQuestSlotState(log_slot, QUEST_STATE_COMPLETE);
             SetQuestSlotState(log_slot, QUEST_STATE_FAIL);
         }
 
+        bool timeRanOut = false;
         if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED))
         {
             QuestStatusData& q_status = m_QuestStatus[questId];
 
             RemoveTimedQuest(questId);
+            timeRanOut = q_status.Timer == 0;
             q_status.Timer = 0;
-
-            SendQuestTimerFailed(questId);
         }
+
+        if (timeRanOut)
+            SendQuestTimerFailed(questId);
         else
             SendQuestFailed(questId);
 
@@ -1009,19 +1032,47 @@ void Player::FailQuestsOnDeath()
     }
 }
 
+namespace
+{
+bool IsItemNeededByOtherLoggedQuest(Player const* player, uint32 itemId, uint32 excludeQuestId)
+{
+    for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+    {
+        uint32 otherQuestId = player->GetQuestSlotQuestId(i);
+        if (!otherQuestId || otherQuestId == excludeQuestId)
+            continue;
+
+        Quest const* otherQuest = sObjectMgr->GetQuestTemplate(otherQuestId);
+        if (!otherQuest)
+            continue;
+
+        if (otherQuest->GetSrcItemId() == itemId)
+            return true;
+
+        for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
+            if (otherQuest->RequiredItemId[j] == itemId)
+                return true;
+    }
+
+    return false;
+}
+}
+
 void Player::AbandonQuest(uint32 questId)
 {
     if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
     {
-        // It will Destroy quest items on quests abandons.
+        // Destroy quest items on quest abandon unless another logged quest needs them.
         for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
             if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->RequiredItemId[i]))
-                if (quest->RequiredItemCount[i] > 0 && itemTemplate->Bonding == BIND_QUEST_ITEM)
+                if (quest->RequiredItemCount[i] > 0 && itemTemplate->Bonding == BIND_QUEST_ITEM &&
+                    !IsItemNeededByOtherLoggedQuest(this, quest->RequiredItemId[i], questId))
                     DestroyItemCount(quest->RequiredItemId[i], quest->RequiredItemCount[i], true);
 
         for (uint8 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
             if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(quest->ItemDrop[i]))
-                if (quest->ItemDropQuantity[i] > 0 && itemTemplate->Bonding == BIND_QUEST_ITEM)
+                if (quest->ItemDropQuantity[i] > 0 && itemTemplate->Bonding == BIND_QUEST_ITEM &&
+                    !IsItemNeededByOtherLoggedQuest(this, quest->ItemDrop[i], questId))
                     DestroyItemCount(quest->ItemDrop[i], quest->ItemDropQuantity[i], true);
     }
 }
@@ -1046,9 +1097,16 @@ bool Player::SatisfyQuestSkill(Quest const* qInfo, bool msg) const
     return true;
 }
 
+uint32 Player::GetQuestMinLevel(Quest const* quest) const
+{
+    uint32 minLevel = quest->GetMinLevel();
+    sScriptMgr->OnPlayerGetQuestMinLevel(this, quest, minLevel);
+    return minLevel;
+}
+
 bool Player::SatisfyQuestLevel(Quest const* qInfo, bool msg) const
 {
-    if (GetLevel() < qInfo->GetMinLevel())
+    if (GetLevel() < GetQuestMinLevel(qInfo))
     {
         if (msg)
             SendCanTakeQuestResponse(INVALIDREASON_QUEST_FAILED_LOW_LEVEL);
@@ -1228,10 +1286,12 @@ bool Player::SatisfyQuestReputation(Quest const* qInfo, bool msg) const
 
 bool Player::SatisfyQuestStatus(Quest const* qInfo, bool msg) const
 {
-    if (GetQuestStatus(qInfo->GetQuestId()) != QUEST_STATUS_NONE)
+    QuestStatus status = GetQuestStatus(qInfo->GetQuestId());
+    if (status != QUEST_STATUS_NONE)
     {
         if (msg)
-            SendCanTakeQuestResponse(INVALIDREASON_QUEST_ALREADY_ON);
+            SendCanTakeQuestResponse(status == QUEST_STATUS_REWARDED ? INVALIDREASON_QUEST_ALREADY_DONE : INVALIDREASON_QUEST_ALREADY_ON);
+
         return false;
     }
     return true;
@@ -1397,7 +1457,12 @@ bool Player::SatisfyQuestDay(Quest const* qInfo, bool msg) const
     {
         uint32 id = GetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + quest_daily_idx);
         if (qInfo->GetQuestId() == id)
+        {
+            if (msg)
+                SendCanTakeQuestResponse(INVALIDREASON_DAILY_QUEST_COMPLETED_TODAY);
+
             return false;
+        }
 
         if (!id)
             have_slot = true;
@@ -1482,7 +1547,7 @@ bool Player::TakeQuestSourceItem(uint32 questId, bool msg)
         uint32 srcItemId = quest->GetSrcItemId();
         ItemTemplate const* item = sObjectMgr->GetItemTemplate(srcItemId);
 
-        if (srcItemId > 0)
+        if (srcItemId > 0 && !IsItemNeededByOtherLoggedQuest(this, srcItemId, questId))
         {
             uint32 count = quest->GetSrcItemCount();
             if (count <= 0)
@@ -1530,6 +1595,23 @@ uint32 Player::CalculateQuestRewardXP(Quest const* quest)
     });
 
     return xp;
+}
+
+bool Player::IsQuestXPPaidAsMoney()
+{
+    return GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)
+        || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this);
+}
+
+int32 Player::GetQuestWindowMoney(Quest const* quest)
+{
+    int32 money = quest->GetRewOrReqMoney(GetLevel());
+
+    // The client shows a negative value as required money, and the quest needs all of it at the turn-in
+    if (money >= 0 && IsQuestXPPaidAsMoney())
+        money += sWorldTierMgr->GetQuestMoneyMaxLevel(this, quest);
+
+    return money;
 }
 
 bool Player::GetQuestRewardStatus(uint32 quest_id) const
@@ -1587,6 +1669,13 @@ bool Player::CanShareQuest(uint32 quest_id) const
             if (sPoolMgr->IsPartOfAPool<Quest>(quest_id) && !sPoolMgr->IsSpawnedObject<Quest>(quest_id))
             {
                 SendPushToPartyResponse(this, QUEST_PARTY_MSG_CANT_BE_SHARED_TODAY);
+                return false;
+            }
+
+            // the time left is shared too, in seconds
+            if (qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED) && itr->second.Timer < IN_MILLISECONDS)
+            {
+                SendPushToPartyResponse(this, QUEST_PARTY_MSG_SHARING_TIMER_EXPIRED);
                 return false;
             }
 
@@ -1952,8 +2041,31 @@ void Player::GroupEventHappens(uint32 questId, WorldObject const* pEventObject)
         AreaExploredOrEventHappens(questId);
 }
 
+bool Player::CanItemAffectWorldObjects(uint32 itemId) const
+{
+    if (sConditionMgr->IsItemUsedInConditions(itemId))
+        return true;
+
+    for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+    {
+        Quest const* qInfo = sObjectMgr->GetQuestTemplate(GetQuestSlotQuestId(i));
+        if (!qInfo)
+            continue;
+
+        if (std::ranges::find(qInfo->RequiredItemId, itemId) != std::end(qInfo->RequiredItemId) ||
+            std::ranges::find(qInfo->ItemDrop, itemId) != std::end(qInfo->ItemDrop))
+            return true;
+    }
+
+    return false;
+}
+
 void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
 {
+    // Decided before the loop, which can clear a log slot; sent from Update, after the inventory has changed
+    if (CanItemAffectWorldObjects(entry))
+        _worldObjectUpdatePending = true;
+
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
         uint32 questid = GetQuestSlotQuestId(i);
@@ -1988,11 +2100,13 @@ void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
             }
         }
     }
-    UpdateForQuestWorldObjects();
 }
 
 void Player::ItemRemovedQuestCheck(uint32 entry, uint32 count)
 {
+    if (CanItemAffectWorldObjects(entry))
+        _worldObjectUpdatePending = true;
+
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
         uint32 questid = GetQuestSlotQuestId(i);
@@ -2029,7 +2143,6 @@ void Player::ItemRemovedQuestCheck(uint32 entry, uint32 count)
             }
         }
     }
-    UpdateForQuestWorldObjects();
 }
 
 void Player::KilledMonster(CreatureTemplate const* cInfo, ObjectGuid guid)
@@ -2474,7 +2587,7 @@ void Player::SendQuestComplete(uint32 quest_id)
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTUPDATE_COMPLETE quest = {}", quest_id);
 }
 
-void Player::SendQuestReward(Quest const* quest, uint32 XP)
+void Player::SendQuestReward(Quest const* quest, uint32 XP, int32 money)
 {
     uint32 questid = quest->GetQuestId();
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTGIVER_QUEST_COMPLETE quest = {}", questid);
@@ -2484,30 +2597,23 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP)
 
     WorldPackets::Quest::QuestGiverQuestComplete questGiverQuestComplete;
     questGiverQuestComplete.QuestId = questid;
-    uint32 rewardMoney = quest->GetRewOrReqMoney(GetLevel());
-
-    if (!IsMaxLevel())
-        questGiverQuestComplete.Experience = XP;
-    else
-        rewardMoney += sWorldTierMgr->GetQuestMoneyMaxLevel(this, quest);
-
-    questGiverQuestComplete.RewardMoney = rewardMoney;
-    questGiverQuestComplete.RewardHonor = 10 * quest->CalculateHonorGain(GetQuestLevel(quest));
+    questGiverQuestComplete.Experience = XP;
+    questGiverQuestComplete.RewardMoney = money;
+    questGiverQuestComplete.RewardHonor = 10 * quest->CalculateHonorGain(GetLevel());
     questGiverQuestComplete.RewardTalents = quest->GetBonusTalents();
     questGiverQuestComplete.RewardArena = quest->GetRewArenaPoints();
     SendDirectMessage(questGiverQuestComplete.Write());
 }
 
-void Player::SendQuestFailed(uint32 questId, InventoryResult reason)
+void Player::SendQuestFailed(uint32 questId)
 {
     if (!questId)
         return;
 
-    WorldPackets::Quest::QuestGiverQuestFailed questGiverQuestFailed;
-    questGiverQuestFailed.QuestId = questId;
-    questGiverQuestFailed.FailureReason = reason; // failed reason (valid reasons: 4, 16, 50, 17, 74, other values show default message)
-    SendDirectMessage(questGiverQuestFailed.Write());
-    LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTGIVER_QUEST_FAILED");
+    WorldPackets::Quest::QuestUpdateFailed questUpdateFailed;
+    questUpdateFailed.QuestId = questId;
+    SendDirectMessage(questUpdateFailed.Write());
+    LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTUPDATE_FAILED");
 }
 
 void Player::SendQuestTimerFailed(uint32 quest_id)
@@ -2543,7 +2649,7 @@ void Player::SendQuestConfirmAccept(Quest const* quest, Player* pReceiver)
 
         WorldPackets::Quest::QuestConfirmAccept questConfirmAccept;
         questConfirmAccept.QuestId = quest->GetQuestId();
-        questConfirmAccept.QuestTitle = quest->GetTitle();
+        questConfirmAccept.QuestTitle = strTitle;
         questConfirmAccept.PlayerGuid = GetGUID();
         pReceiver->SendDirectMessage(questConfirmAccept.Write());
 

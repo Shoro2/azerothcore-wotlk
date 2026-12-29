@@ -19,8 +19,11 @@
 #include "Chat.h"
 #include "ConditionMgr.h"
 #include "Corpse.h"
+#include "DBCEnums.h"
 #include "DBCStores.h"
+#include "DBCStructure.h"
 #include "LootMgr.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -28,6 +31,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 
 uint32 GetTargetFlagMask(SpellTargetObjectTypes objType)
@@ -136,6 +140,8 @@ uint32 SpellImplicitTargetInfo::GetExplicitTargetMask(bool& srcSet, bool& dstSet
         if (!dstSet)
             targetMask |= TARGET_FLAG_DEST_LOCATION;
     }
+    else if (GetTarget() == TARGET_UNIT_TARGET_MINIPET)
+        targetMask = TARGET_FLAG_UNIT_MINIPET;
     else
     {
         switch (GetReferenceType())
@@ -174,13 +180,12 @@ uint32 SpellImplicitTargetInfo::GetExplicitTargetMask(bool& srcSet, bool& dstSet
                                 targetMask = TARGET_FLAG_UNIT_PARTY;
                                 break;
                             case TARGET_CHECK_RAID:
+                            case TARGET_CHECK_RAID_CLASS:
                                 targetMask = TARGET_FLAG_UNIT_RAID;
                                 break;
                             case TARGET_CHECK_PASSENGER:
                                 targetMask = TARGET_FLAG_UNIT_PASSENGER;
                                 break;
-                            case TARGET_CHECK_RAID_CLASS:
-                                [[fallthrough]];
                             default:
                                 targetMask = TARGET_FLAG_UNIT;
                                 break;
@@ -982,6 +987,8 @@ SpellInfo::SpellInfo(SpellEntry const* spellEntry)
     SpellFamilyFlags = spellEntry->SpellFamilyFlags;
     DmgClass = spellEntry->DmgClass;
     PreventionType = spellEntry->PreventionType;
+    MinFactionId = spellEntry->MinFactionId;
+    MinReputation = spellEntry->MinReputation;
     AreaGroupId = spellEntry->AreaGroupId;
     SchoolMask = spellEntry->SchoolMask;
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
@@ -995,6 +1002,7 @@ SpellInfo::SpellInfo(SpellEntry const* spellEntry)
     _isSpellValid = true;
     _isCritCapable = false;
     _requireCooldownInfo = false;
+    _hasSpellGroup = false;
     JumpDistance = 0.0f;
 }
 
@@ -1437,11 +1445,6 @@ bool SpellInfo::IsPositiveEffect(uint8 effIndex) const
     }
 }
 
-bool SpellInfo::IsChanneled() const
-{
-    return (AttributesEx & (SPELL_ATTR1_IS_CHANNELED | SPELL_ATTR1_IS_SELF_CHANNELED));
-}
-
 bool SpellInfo::IsActionAllowedChannel() const
 {
     return IsChanneled() && HasAttribute(SPELL_ATTR5_ALLOW_ACTION_DURING_CHANNEL);
@@ -1467,6 +1470,13 @@ bool SpellInfo::IsRangedWeaponSpell() const
 bool SpellInfo::IsAutoRepeatRangedSpell() const
 {
     return AttributesEx2 & SPELL_ATTR2_AUTO_REPEAT;
+}
+
+bool SpellInfo::IsWandAutoAttack() const
+{
+    return EquippedItemClass == ITEM_CLASS_WEAPON &&
+        (EquippedItemSubClassMask & (1 << ITEM_SUBCLASS_WEAPON_WAND)) &&
+        IsAutoRepeatRangedSpell();
 }
 
 bool SpellInfo::HasInitialAggro() const
@@ -1738,6 +1748,33 @@ bool SpellInfo::IsAuraExclusiveBySpecificPerCasterWith(SpellInfo const* spellInf
     }
 }
 
+bool SpellInfo::IsAllowedInVehicleSeat(VehicleSeatEntry const* seat) const
+{
+    if (HasAttribute(SPELL_ATTR6_ALLOW_WHILE_RIDING_VEHICLE) || HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
+        return true;
+
+    uint32 checkMask = 0;
+    for (SpellEffectInfo const& effect : Effects)
+    {
+        if (effect.ApplyAuraName == SPELL_AURA_MOD_SHAPESHIFT)
+        {
+            SpellShapeshiftFormEntry const* shapeShiftEntry = sSpellShapeshiftFormStore.LookupEntry(effect.MiscValue);
+            if (shapeShiftEntry && (shapeShiftEntry->flags1 & SHAPESHIFT_FLAG_STANCE) == 0)
+                checkMask |= VEHICLE_SEAT_FLAG_UNCONTROLLED;
+
+            break;
+        }
+    }
+
+    if (HasAura(SPELL_AURA_MOUNTED))
+        checkMask |= VEHICLE_SEAT_FLAG_CAN_CAST_MOUNT_SPELL;
+
+    if (!checkMask)
+        checkMask = VEHICLE_SEAT_FLAG_CAN_ATTACK;
+
+    return seat && (seat->m_flags & checkMask) == checkMask;
+}
+
 SpellCastResult SpellInfo::CheckShapeshift(uint32 form) const
 {
     // talents that learn spells can have stance requirements that need ignore
@@ -1799,12 +1836,18 @@ SpellCastResult SpellInfo::CheckLocation(uint32 map_id, uint32 zone_id, uint32 a
     if (AreaGroupId > 0)
     {
         bool found = false;
+        uint32 areaCount = 0;
         AreaGroupEntry const* groupEntry = sAreaGroupStore.LookupEntry(AreaGroupId);
         while (groupEntry)
         {
             for (uint8 i = 0; i < MAX_GROUP_AREA_IDS; ++i)
+            {
                 if (groupEntry->AreaId[i] == zone_id || groupEntry->AreaId[i] == area_id)
                     found = true;
+
+                if (groupEntry->AreaId[i])
+                    ++areaCount;
+            }
             if (found || !groupEntry->nextGroup)
                 break;
             // Try search in next group
@@ -1812,7 +1855,7 @@ SpellCastResult SpellInfo::CheckLocation(uint32 map_id, uint32 zone_id, uint32 a
         }
 
         if (!found)
-            return SPELL_FAILED_INCORRECT_AREA;
+            return areaCount == 1 ? SPELL_FAILED_REQUIRES_AREA : SPELL_FAILED_INCORRECT_AREA;
     }
 
     // continent limitation (virtual continent)
@@ -1826,7 +1869,7 @@ SpellCastResult SpellInfo::CheckLocation(uint32 map_id, uint32 zone_id, uint32 a
 
         if (!areaEntry || !areaEntry->IsFlyable() || (strict && (areaEntry->flags & AREA_FLAG_NO_FLY_ZONE) != 0) || !player->canFlyInZone(map_id, zone_id, this))
         {
-            return SPELL_FAILED_INCORRECT_AREA;
+            return SPELL_FAILED_NOT_HERE;
         }
     }
 
@@ -1947,7 +1990,8 @@ bool SpellInfo::ValidateAttribute6SpellDamageMods(Unit const* caster, AuraEffect
     return !isDot && auraEffect && (auraEffect->GetAmount() < 0 || (auraEffect->GetCasterGUID() == caster->GetGUID() && auraEffect->GetSpellInfo()->SpellFamilyName == SpellFamilyName)) && !auraEffect->GetBase()->GetCastItemGUID();
 }
 
-SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject const* target, bool implicit) const
+SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject const* target, bool implicit,
+    Unit const* originalCaster) const
 {
     if (AttributesEx & SPELL_ATTR1_EXCLUDE_CASTER && caster == target)
         return SPELL_FAILED_BAD_TARGETS;
@@ -1963,6 +2007,19 @@ SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject co
     // creature/player specific target checks
     if (unitTarget)
     {
+        // can't assist player which is dueling someone, also for spells with generic unit targets (e.g. Devour Magic)
+        // boarding a dueling player's passenger mount is not an assist
+        // owner is taken from the original caster of aura-triggered casts, so a duelist's Prayer of Mending can still
+        // jump back to them (spellclicks set the clicker as original caster, so they keep using the caster)
+        Unit const* assistingUnit = originalCaster ? originalCaster : unitCaster;
+        if (unitCaster && unitCaster != unitTarget && !HasAura(SPELL_AURA_CONTROL_VEHICLE))
+            if (Player const* targetPlayerOwner = unitTarget->GetAffectingPlayer())
+                if (targetPlayerOwner->duel)
+                    if (Player const* casterPlayerOwner = assistingUnit->GetAffectingPlayer())
+                        if (casterPlayerOwner != targetPlayerOwner
+                                && !unitCaster->IsValidAttackTarget(unitTarget, this))
+                            return SPELL_FAILED_TARGET_DUELING;
+
         // xinef: spells cannot be cast if player is in fake combat also
         if (AttributesEx & SPELL_ATTR1_ONLY_PEACEFUL_TARGETS && (unitTarget->IsInCombat() || unitTarget->IsPetInCombat()))
             return SPELL_FAILED_TARGET_AFFECTING_COMBAT;
@@ -2098,7 +2155,7 @@ SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject co
     }
 
     // check GM mode and GM invisibility - only for player casts (npc casts are controlled by AI) and negative spells
-    if (unitTarget != caster && ((unitCaster && unitCaster->IsControlledByPlayer()) || !IsPositive()) && unitTarget->IsPlayer())
+    if (unitTarget != caster && (caster->GetAffectingPlayer() || !IsPositive()) && unitTarget->IsPlayer())
     {
         if (!unitTarget->ToPlayer()->IsVisible())
             return SPELL_FAILED_BM_OR_INVISGOD;
@@ -2118,13 +2175,16 @@ SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject co
     him, because it would be it's passenger, there's no such case where this gets to fail legitimacy, this problem
     cannot be solved from within the check in other way since target type cannot be called for the spell currently
     Spell examples: [ID - 52864 Devour Water, ID - 52862 Devour Wind, ID - 49370 Wyrmrest Defender: Destabilize Azure Dragonshrine Effect] */
-    if ((!unitCaster || !unitCaster->IsVehicle()) && (!unitCaster || unitCaster->GetCharmerOrOwner() != target))
+    if ((!unitCaster || !(unitCaster->IsCreature() && unitCaster->IsVehicle())) && (!unitCaster || unitCaster->GetCharmerOrOwner() != target))
     {
-        if (TargetAuraState && !unitTarget->HasAuraState(AuraStateType(TargetAuraState), this, unitCaster))
-            return SPELL_FAILED_TARGET_AURASTATE;
+        if (!unitCaster || !unitCaster->HasAuraTypeWithAffectMask(SPELL_AURA_ABILITY_IGNORE_AURASTATE, this))
+        {
+            if (TargetAuraState && !unitTarget->HasAuraState(AuraStateType(TargetAuraState), this, unitCaster))
+                return SPELL_FAILED_TARGET_AURASTATE;
 
-        if (TargetAuraStateNot && unitTarget->HasAuraState(AuraStateType(TargetAuraStateNot), this, unitCaster))
-            return SPELL_FAILED_TARGET_AURASTATE;
+            if (TargetAuraStateNot && unitTarget->HasAuraState(AuraStateType(TargetAuraStateNot), this, unitCaster))
+                return SPELL_FAILED_TARGET_AURASTATE;
+        }
     }
 
     if (TargetAuraSpell && !unitTarget->HasAura(sSpellMgr->GetSpellIdForDifficulty(TargetAuraSpell, caster)))
@@ -2165,7 +2225,7 @@ SpellCastResult SpellInfo::CheckExplicitTarget(WorldObject const* caster, WorldO
                 if (caster->IsValidAssistTarget(unitTarget, this))
                     return SPELL_CAST_OK;
             if (neededTargets & TARGET_FLAG_UNIT_MINIPET)
-                if (unitCaster && unitTarget->GetGUID() == unitCaster->GetCritterGUID())
+                if (unitTarget->GetCreatureType() == CREATURE_TYPE_NON_COMBAT_PET)
                     return SPELL_CAST_OK;
             if (neededTargets & TARGET_FLAG_UNIT_PASSENGER)
                 if (unitCaster && unitTarget->IsOnVehicle(unitCaster))
@@ -2325,7 +2385,10 @@ AuraStateType SpellInfo::LoadAuraState() const
     {
         case 71465: // Divine Surge
         case 50241: // Oculus, Drake spell Evasive Maneuvers
+        case 68403: // Aura State Raid Encounter
             return AURA_STATE_UNKNOWN22;
+        case 68402: // Aura State Vulnerable
+            return AURA_STATE_UNKNOWN19;
         case 9991:  // Touch of Zanzil
         case 35331: // Black Blood
         case 9806:  // Phantom Strike
@@ -3052,6 +3115,42 @@ int32 SpellInfo::GetMaxDuration() const
     return (DurationEntry->Duration[2] == -1) ? -1 : std::abs(DurationEntry->Duration[2]);
 }
 
+namespace
+{
+int32 GetSpellRank(Unit const* caster, SpellInfo const* spellInfo)
+{
+    int32 rank = 0;
+    if (Player const* player = caster->ToPlayer())
+    {
+        uint32 const raceMask = player->getRaceMask();
+        uint32 const classMask = player->getClassMask();
+        SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellInfo->Id);
+        for (auto itr = bounds.first; itr != bounds.second; ++itr)
+        {
+            SkillLineAbilityEntry const* ability = itr->second;
+            if (ability->RaceMask && !(ability->RaceMask & raceMask))
+                continue;
+
+            if (ability->ClassMask && !(ability->ClassMask & classMask))
+                continue;
+
+            if (!player->HasSkill(ability->SkillLine))
+                continue;
+
+            rank = player->GetSkillValue(ability->SkillLine);
+            break;
+        }
+    }
+    else
+        rank = int32(caster->GetLevel()) * 5;
+
+    if (spellInfo->MaxLevel > 0 && rank > int32(spellInfo->MaxLevel) * 5)
+        rank = int32(spellInfo->MaxLevel) * 5;
+
+    return rank;
+}
+}
+
 uint32 SpellInfo::CalcCastTime(WorldObject* caster, Spell* spell) const
 {
     Unit const* unitCaster = caster ? caster->ToUnit() : nullptr;
@@ -3063,6 +3162,16 @@ uint32 SpellInfo::CalcCastTime(WorldObject* caster, Spell* spell) const
         return 0;
 
     int32 castTime = serpent ? 1000 : CastTimeEntry->CastTime;
+    if (!serpent)
+    {
+        if (CastTimeEntry->CastTimePerLevel)
+            if (Unit const* levelCaster = caster ? caster->ToUnit() : nullptr)
+                castTime += (GetSpellRank(levelCaster, this) / 5 - int32(BaseLevel)) * CastTimeEntry->CastTimePerLevel;
+
+        if (castTime < CastTimeEntry->MinCastTime)
+            castTime = CastTimeEntry->MinCastTime;
+    }
+
     // Ascension channels ranged-slot spells without a base cast time, such as Tinker's Gatling Gun, at once.
     bool const artificersWand = SpellFamilyName == 28 && (Id == 561284 || (Id >= 561354 && Id <= 561357));
     // Tinker shots (family 34, first ranks 500549 / 500235) keep their real cast time (CoA a936cec1 / #7085).
@@ -3088,10 +3197,6 @@ uint32 SpellInfo::GetMaxTicks() const
     int32 DotDuration = GetDuration();
     if (DotDuration == 0)
         return 1;
-
-    // 200% limit
-    if (DotDuration > 30000)
-        DotDuration = 30000;
 
     for (uint8 x = 0; x < MAX_SPELL_EFFECTS; x++)
     {
@@ -3183,15 +3288,12 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
                 return 0;
         }
     }
-    SpellSchools school = GetFirstSchoolInMask(schoolMask);
-    // Flat mod from caster auras by spell school
-    powerCost += unitCaster->GetInt32Value(static_cast<uint16>(UNIT_FIELD_POWER_COST_MODIFIER) + school);
-
     // Shiv - costs 20 + weaponSpeed*10 energy (apply only to non-triggered spell with energy cost)
     if (AttributesEx4 & SPELL_ATTR4_WEAPON_SPEED_COST_SCALING)
     {
         uint32 speed = 0;
-        if (SpellShapeshiftFormEntry const* ss = sSpellShapeshiftFormStore.LookupEntry(unitCaster->GetShapeshiftForm()))
+        SpellShapeshiftFormEntry const* ss = sSpellShapeshiftFormStore.LookupEntry(unitCaster->GetShapeshiftForm());
+        if (ss && ss->attackSpeed)
             speed = ss->attackSpeed;
         else
         {
@@ -3202,8 +3304,47 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
             speed = unitCaster->GetAttackTime(slot);
         }
 
-        powerCost += speed / 100;
+        // rounded, with haste the attack time can be 1 ms less than the speed of the weapon
+        powerCost += (speed + 50) / 100;
     }
+
+    // Flat and percent mods from caster auras by spell school (minimum across all schools in schoolMask)
+    int32 schoolMod = 0;
+    float schoolMul = 0.0f;
+    bool foundSchool = false;
+    for (uint8 i = 0; i < MAX_SPELL_SCHOOL; ++i)
+    {
+        if (!(schoolMask & (1 << i)))
+            continue;
+
+        int32 const mod = unitCaster->GetInt32Value(static_cast<uint16>(UNIT_FIELD_POWER_COST_MODIFIER) + i);
+        float const mul = unitCaster->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_COST_MULTIPLIER) + i);
+        if (!foundSchool)
+        {
+            schoolMod = mod;
+            schoolMul = mul;
+            foundSchool = true;
+        }
+        else
+        {
+            schoolMod = std::min(schoolMod, mod);
+            schoolMul = std::min(schoolMul, mul);
+        }
+    }
+
+    // Ascension aura 357 applies only to intrinsically instant, non-channeled mana spells; ranged animation delay
+    // and temporary cast-time spellmods do not change that classification.
+    if (PowerType == POWER_MANA && !IsChanneled() && (!CastTimeEntry || CastTimeEntry->CastTime == 0))
+    {
+        schoolMul -= float(unitCaster->GetTotalAuraModifier(SPELL_AURA_ASCENSION_MOD_INSTANT_MANA_COST_PCT)) / 100.0f;
+
+        if (unitCaster->IsPlayer() && unitCaster->getClass() == CLASS_CULTIST && SpellFamilyName == 31)
+            if (Aura const* insanity = unitCaster->GetAura(500706))
+                if (AuraEffect const* talent = unitCaster->GetAuraEffect(582307, EFFECT_0))
+                    schoolMul -= insanity->GetStackAmount() * talent->GetAmount() / 100.0f;
+    }
+
+    powerCost = static_cast<int32>(std::lrint(static_cast<float>(powerCost + schoolMod) * (1.0f + schoolMul)));
 
     // Apply cost mod by spell
     if (Player* modOwner = unitCaster->GetSpellModOwner())
@@ -3220,24 +3361,12 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
         }
     }
 
-    // PCT mod from user auras by school. Ascension aura 357 applies only to
-    // intrinsically instant, non-channeled mana spells; ranged animation delay
-    // and temporary cast-time spellmods do not change that classification.
-    float powerCostMultiplier = unitCaster->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_COST_MULTIPLIER) + school);
-    if (PowerType == POWER_MANA && !IsChanneled() && (!CastTimeEntry || CastTimeEntry->CastTime == 0))
-        powerCostMultiplier -= float(unitCaster->GetTotalAuraModifier(SPELL_AURA_ASCENSION_MOD_INSTANT_MANA_COST_PCT)) / 100.0f;
-
     if (PowerType == POWER_MANA && unitCaster->IsPlayer() && unitCaster->getClass() == CLASS_CULTIST && SpellFamilyName == 31)
     {
-        uint32 insanity = unitCaster->GetAura(500706) ? unitCaster->GetAura(500706)->GetStackAmount() : 0;
-        if (Id == 801153 && insanity > 60)
+        Aura const* insanity = unitCaster->GetAura(500706);
+        if (Id == 801153 && insanity && insanity->GetStackAmount() > 60)
             return 0;
-        if (!IsChanneled() && (!CastTimeEntry || CastTimeEntry->CastTime == 0))
-            if (AuraEffect const* talent = unitCaster->GetAuraEffect(582307, EFFECT_0))
-                powerCostMultiplier -= insanity * talent->GetAmount() / 100.0f;
     }
-
-    powerCost = int32(powerCost * (1.0f + powerCostMultiplier));
     if (PowerType == POWER_MANA && unitCaster->IsPlayer() && unitCaster->getClass() == CLASS_SUN_CLERIC &&
         SpellFamilyName == 33)
     {
@@ -3255,6 +3384,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     }
     if (powerCost < 0)
         powerCost = 0;
+
     return powerCost;
 }
 
@@ -3301,8 +3431,8 @@ SpellInfo const* SpellInfo::GetAuraRankForLevel(uint8 level) const
     //if (IsPassive())
     //    return this;
 
-    // Client ignores spell with these attributes (sub_53D9D0)
-    if (HasAttribute(SPELL_ATTR0_COOLDOWN_ON_EVENT) || HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF) || HasAttribute(SPELL_ATTR3_ONLY_PROC_ON_CASTER))
+    // Client ignores spells with these attributes
+    if (HasAttribute(SPELL_ATTR0_AURA_IS_DEBUFF) || HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF))
         return this;
 
     bool needRankSelection = false;

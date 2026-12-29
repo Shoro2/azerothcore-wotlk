@@ -61,6 +61,8 @@ enum BG_WS_BroadcastTexts
     BG_WS_TEXT_HORDE_FLAG_DROPPED       = 9806,
     BG_WS_TEXT_ALLIANCE_FLAG_RETURNED   = 9808,
     BG_WS_TEXT_HORDE_FLAG_RETURNED      = 9809,
+    BG_WS_TEXT_ALLIANCE_FLAG_PLACED     = 24891,
+    BG_WS_TEXT_HORDE_FLAG_PLACED        = 24892,
 };
 
 enum BG_WS_Sound
@@ -176,6 +178,9 @@ enum BG_WS_Trigger
 struct BattlegroundWGScore final : public BattlegroundScore
 {
     friend class BattlegroundWS;
+
+    [[nodiscard]] uint32 GetFlagCaptures() const { return FlagCaptures; }
+    [[nodiscard]] uint32 GetFlagReturns() const { return FlagReturns; }
 
 protected:
     BattlegroundWGScore(ObjectGuid playerGuid) : BattlegroundScore(playerGuid) { }

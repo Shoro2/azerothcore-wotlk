@@ -16,11 +16,14 @@
  */
 
 #include "QuestDef.h"
+#include "DBCStores.h"
 #include "Formulas.h"
 #include "LocalLevelScaling.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 Quest::Quest(Field* questRecord)
 {
@@ -293,6 +296,9 @@ bool Quest::IsRaidQuest(Difficulty difficulty) const
             break;
     }
 
+    if (HasFlag(QUEST_FLAGS_RAID))
+        return true;
+
     return false;
 }
 
@@ -419,7 +425,7 @@ void Quest::InitializeQueryData()
 
         queryData << uint32(RequiredNpcOrGoCount[i]);
         queryData << uint32(ItemDrop[i]);
-        queryData << uint32(0);                                  // req source count?
+        queryData << uint32(ItemDropQuantity[i]);
     }
 
     for (uint32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)

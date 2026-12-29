@@ -24,6 +24,8 @@
 enum SessionHook
 {
     SESSIONHOOK_ON_UPDATE,
+    SESSIONHOOK_ON_WARDEN_CHECK_EXPECTED_RESULT,
+    SESSIONHOOK_ON_WARDEN_PENALTY,
     SESSIONHOOK_END
 };
 
@@ -41,6 +43,34 @@ public:
      * @param diff Contains information about the diff time
      */
     virtual void OnSessionUpdate(WorldSession* /*session*/, uint32 /*diff*/) { }
+
+    /**
+     * @brief This hook is called when Warden evaluates the client's answer to a MEM_CHECK or MPQ_CHECK,
+     * right before the answer is compared with the expected bytes.
+     *
+     * A script may replace the expected bytes (warden_checks.result) for this session only, for example
+     * for a client build whose memory or files legitimately differ from the stock client.
+     *
+     * @param session Contains information about the WorldSession
+     * @param check The warden check being evaluated
+     * @param expected Receives the bytes the client must return: check.Length bytes for a MEM_CHECK,
+     * 20 (SHA1) for an MPQ_CHECK
+     * @return true if expected was filled; the first script returning true wins
+     */
+    virtual bool OnWardenCheckExpectedResult(WorldSession* /*session*/, WardenCheck const& /*check*/,
+        std::vector<uint8>& /*expected*/) { return false; }
+
+    /**
+     * @brief This hook is called after Warden has handled the penalty for a failed check or an invalid client response.
+     * It may run on a map update thread, and more than once for a session that was already kicked or banned.
+     *
+     * @param session Contains information about the WorldSession, which has no player before one enters the world
+     * @param checkId The id of the failed warden check, 0 if the penalty is not tied to a check
+     * @param action The action Warden chose; a ban is not written if the account already has a longer one
+     * @param reason The reason recorded for the penalty
+     */
+    virtual void OnWardenPenalty(WorldSession* /*session*/, uint16 /*checkId*/, WardenActions /*action*/,
+        std::string const& /*reason*/) { }
 };
 
 #endif

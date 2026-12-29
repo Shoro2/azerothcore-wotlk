@@ -18,12 +18,14 @@
 #ifndef AZEROTHCORE_PET_DEFINES_H
 #define AZEROTHCORE_PET_DEFINES_H
 
+#include "DatabaseEnvFwd.h"
 #include "Define.h"
+#include "ObjectGuid.h"
 #include "Optional.h"
 #include <array>
+#include <numbers>
 #include <string>
 #include <vector>
-#include <numbers>
 
 enum ReactStates : uint8;
 
@@ -44,6 +46,12 @@ enum PetSaveMode : int8
     PET_SAVE_FIRST_STABLE_SLOT  =  1,
     PET_SAVE_LAST_STABLE_SLOT   =  MAX_PET_STABLES,          // last in DB stable slot index (including), all higher have same meaning as PET_SAVE_NOT_IN_SLOT
     PET_SAVE_NOT_IN_SLOT        =  100                       // for avoid conflict with stable size grow will use 100
+};
+
+// Upper half of the mode word in SMSG_PET_SPELLS and SMSG_PET_MODE
+enum PetModeFlags : uint16
+{
+    PET_MODE_FLAG_DISABLE_ACTIONS = 0x0800                   // the client disables the whole action bar
 };
 
 enum HappinessState
@@ -167,10 +175,12 @@ enum PetScalingSpells
     SPELL_FIRE_ELEMENTAL_SCALING_02     = 35666,
     SPELL_FIRE_ELEMENTAL_SCALING_03     = 35667,
     SPELL_FIRE_ELEMENTAL_SCALING_04     = 35668,
+    SPELL_FIRE_ELEMENTAL_FIRE_SHIELD    = 13377,
     SPELL_EARTH_ELEMENTAL_SCALING_01    = 65225,
     SPELL_EARTH_ELEMENTAL_SCALING_02    = 65226,
     SPELL_EARTH_ELEMENTAL_SCALING_03    = 65227,
     SPELL_EARTH_ELEMENTAL_SCALING_04    = 65228,
+    SPELL_EARTH_ELEMENTAL_THREAT        = 35773,
     SPELL_ORC_RACIAL_COMMAND_SHAMAN     = 65223,
 
     // Priest
@@ -241,6 +251,32 @@ public:
     {
         return UnslottedPets.size() == 1 && UnslottedPets[0].Type == HUNTER_PET ? &UnslottedPets[0] : nullptr;
     }
+};
+
+/// The autocast on/off state a player set on one spell of one temporary pet.
+struct PetAutocastState
+{
+    uint32 Entry;
+    uint32 Spell;
+    bool Autocast;
+};
+
+/// The autocast on/off state a player set on a temporary pet, kept per character so the next summon restores it.
+/// Only pets whose SummonProperties row carries SUMMON_PROP_FLAG_SAVE_PET_AUTOCAST are stored
+class PetAutocastPreferences
+{
+public:
+    /// Fills the store from the character's rows, or clears it when there are none.
+    void Load(PreparedQueryResult result);
+
+    /// Remembers the state and writes it back to the characters database.
+    void Set(ObjectGuid::LowType ownerGuid, uint32 entry, uint32 spell, bool autocast);
+
+    /// Every state remembered for the character, in no particular order: one character owns a handful of them.
+    [[nodiscard]] std::vector<PetAutocastState> const& GetStates() const { return _states; }
+
+private:
+    std::vector<PetAutocastState> _states;
 };
 
 #endif

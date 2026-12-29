@@ -20,13 +20,16 @@
 
 // For static or at-server-startup loaded spell data
 
-#include "Log.h"
 #include "IteratorPair.h"
+#include "Log.h"
 #include "SharedDefines.h"
+#include "SpellAuraDefines.h"
 #include "Unit.h"
-
-#include <vector>
 #include <bitset>
+#include <set>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 class SpellInfo;
 class Player;
@@ -372,6 +375,8 @@ enum SpellGroupStackRule
 typedef std::unordered_map<SpellGroup, SpellGroupStackRule> SpellGroupStackMap;
 
 typedef std::unordered_map<SpellGroup, std::unordered_set<uint32 /*auraName*/>> SameEffectStackMap;
+typedef std::unordered_map<SpellGroup, std::set<std::pair<uint32 /*auraName*/, int32 /*miscValue*/>>>
+    SameEffectStackSharedMiscMap;
 
 struct SpellThreatEntry
 {
@@ -702,7 +707,15 @@ public:
     void GetSetOfSpellsInSpellGroup(SpellGroup group_id, std::set<uint32>& foundSpells, std::set<SpellGroup>& usedGroups) const;
 
     // Spell Group Stack Rules table
-    bool AddSameEffectStackRuleSpellGroups(SpellInfo const* spellInfo, uint8 effectIndex, uint32 auraType, int32 amount, std::map<SpellGroup, int32>& groups) const;
+    [[nodiscard]] bool HasSameEffectStackRuleForAuraType(AuraType auraType) const
+    {
+        return static_cast<uint32>(auraType) < TOTAL_AURAS && _sameEffectStackAuraTypes.test(static_cast<uint32>(auraType));
+    }
+    // The effect index decides about CoA's raid groups, which only an area aura effect belongs to
+    [[nodiscard]] SpellGroup GetSameEffectStackRuleSpellGroup(SpellInfo const* spellInfo, uint32 auraType, int32 miscValue,
+        int32 effectIndex = -1) const;
+    bool AddSameEffectStackRuleSpellGroups(SpellInfo const* spellInfo, uint32 auraType, int32 miscValue,
+        int32 amount, std::map<SpellGroup, int32>& groups) const;
     bool IsEffectInSameEffectStackGroup(SpellInfo const* spellInfo, uint8 effectIndex, SpellGroup group) const;
     SpellGroupStackRule CheckSpellGroupStackRules(SpellInfo const* spellInfo1, SpellInfo const* spellInfo2) const;
     SpellGroupStackRule GetSpellGroupStackRule(SpellGroup group_id) const;
@@ -723,6 +736,8 @@ public:
     [[nodiscard]] SkillLineAbilityMapBounds GetSkillLineAbilityMapBounds(uint32 spell_id) const;
 
     [[nodiscard]] PetAura const* GetPetAura(uint32 spell_id, uint8 eff) const;
+    // A pet aura a script gives with Unit::AddPetAura; `.reload spell_pet_auras` keeps it
+    void AddScriptPetAura(uint32 spellId, uint8 effIndex, PetAura const& aura);
 
     [[nodiscard]] SpellEnchantProcEntry const* GetSpellEnchantProcEvent(uint32 enchId) const;
     [[nodiscard]] bool IsArenaAllowedEnchancment(uint32 ench_id) const;
@@ -773,11 +788,21 @@ public:
     [[nodiscard]] bool HasSpellCooldownOverride(uint32 spellId) const;
     [[nodiscard]] SpellCooldownOverride GetSpellCooldownOverride(uint32 spellId) const;
 
+    // spells granted by a use-spell item enchantment own their cooldown per item entry
+    [[nodiscard]] bool IsUseSpellEnchantmentSpell(uint32 spellId) const
+    {
+        return _useSpellEnchantmentSpells.count(spellId) != 0;
+    }
+
 private:
     SpellInfo* _GetSpellInfo(uint32 spellId) { return spellId < GetSpellInfoStoreSize() ? mSpellInfoMap[spellId] : nullptr; }
 
     // Modifiers
 public:
+    // For unit testing - registers a SpellInfo entry without database; SpellMgr takes ownership and deletes any previous entry.
+    void SetSpellInfoForTest(uint32 spellId, SpellInfo* spellInfo);
+    void SetSpellProcEntryForTest(uint32 spellId, SpellProcEntry const* procEntry);
+
     // Loading data at server startup
     void UnloadSpellInfoChains();
     void LoadSpellTalentRanks();
@@ -788,13 +813,17 @@ public:
     void LoadSpellCones();
     void LoadSpellGroups();
     void LoadSpellGroupStackRules();
-    void LoadSpellProcs();
+    // For unit testing - populates spell group / stack rule tables without a database connection
+    void LoadSpellGroupsForTest(std::vector<std::pair<uint32, int32>> const& entries);
+    void LoadSpellGroupStackRulesForTest(std::vector<std::pair<uint32, uint8>> const& entries);
+    void LoadSpellProcs(bool loadFromDB = true);
     void LoadSpellBonuses();
     void LoadSpellThreats();
     void LoadSpellMixology();
     void LoadSkillLineAbilityMap();
     void LoadSpellPetAuras();
     void LoadEnchantCustomAttr();
+    void LoadUseSpellEnchantmentSpells();
     void LoadSpellEnchantProcData();
     void LoadSpellLinked();
     void LoadPetLevelupSpellMap();
@@ -812,6 +841,8 @@ public:
     void LoadSpellJumpDistances();
 
 private:
+    void GenerateDefaultSpellProcs();
+
     SpellDifficultySearcherMap mSpellDifficultySearcherMap;
     SpellChainMap              mSpellChains;
     SpellsRequiringSpellMap    mSpellsReqSpell;
@@ -819,19 +850,32 @@ private:
     SpellLearnSkillMap         mSpellLearnSkills;
     SpellTargetPositionMap     mSpellTargetPositions;
     SpellConeMap               mSpellCones;
+    struct SameEffectStackEntry
+    {
+        std::vector<uint32> AuraTypes;
+        std::vector<std::pair<uint32, int32>> SharedMisc;
+    };
+
+    uint32 FinalizeSpellGroups(std::set<uint32> const& groups);
+    uint32 FinalizeSpellGroupStackRules(std::vector<uint32> const& sameEffectGroups);
+    void RebuildSameEffectStackRules();
+
     SpellSpellGroupMap         mSpellSpellGroup;
     SpellGroupSpellMap         mSpellGroupSpell;
     SpellGroupStackMap         mSpellGroupStack;
-    SameEffectStackMap         mSpellSameEffectStack;
+    std::unordered_map<SpellGroup, SameEffectStackEntry> _sameEffectStackEntries;
+    std::bitset<TOTAL_AURAS>   _sameEffectStackAuraTypes;
     SpellProcMap               mSpellProcMap;
     CreatureImmunitiesMap      mCreatureImmunities;
     SpellBonusMap              mSpellBonusMap;
     SpellThreatMap             mSpellThreatMap;
     SpellMixologyMap           mSpellMixologyMap;
     SpellPetAuraMap            mSpellPetAuraMap;
+    SpellPetAuraMap            mScriptPetAuraMap;
     SpellLinkedMap             mSpellLinkedMap;
     SpellEnchantProcEventMap   mSpellEnchantProcEventMap;
     EnchantCustomAttribute     mEnchantCustomAttr;
+    std::unordered_set<uint32> _useSpellEnchantmentSpells;
     SpellAreaMap               mSpellAreaMap;
     SpellAreaForQuestMap       mSpellAreaForQuestMap;
     SpellAreaForQuestMap       mSpellAreaForQuestEndMap;

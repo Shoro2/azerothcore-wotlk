@@ -36,11 +36,13 @@
 #include "TemporarySummon.h"
 #include "Trainer.h"
 #include "VehicleDefines.h"
+#include <array>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 
 class Item;
 struct DungeonProgressionRequirements;
@@ -510,6 +512,7 @@ typedef std::unordered_map<ObjectGuid::LowType, CreatureData> CreatureDataContai
 typedef std::unordered_map<ObjectGuid::LowType, GameObjectData> GameObjectDataContainer;
 typedef std::unordered_map<uint32, SpawnGroupTemplateData> SpawnGroupDataContainer;
 typedef std::multimap<uint32, SpawnData const*> SpawnGroupLinkContainer;
+typedef std::unordered_map<ObjectGuid::LowType, SpawnEntryList> SpawnEntryContainer;
 typedef std::map<TempSummonGroupKey, std::vector<TempSummonData> > TempSummonDataContainer;
 typedef std::map<TempSummonGroupKey, std::vector<GameObjectSummonData> > GameObjectSummonDataContainer;
 typedef std::unordered_map<uint32, CreatureLocale> CreatureLocaleContainer;
@@ -692,6 +695,14 @@ SkillRangeType GetSkillRangeType(SkillRaceClassInfoEntry const* rcEntry);
 
 bool normalizePlayerName(std::string& name);
 
+// Walks every (race, class) pair a playercreateinfo_* row selects through its raceMask/classMask.
+// A zero mask means "every value in range". Callers that cannot accept that must reject the row
+// themselves: playercreateinfo allocates the PlayerInfo entries, so a zero mask there would conjure
+// combinations the game does not have, such as a human shaman, and its loader refuses one.
+// Bits beyond maxRaces or MAX_CLASSES are ignored rather than indexed.
+void ForEachRaceClass(uint32 raceMask, uint32 classMask, uint8 maxRaces,
+    std::function<void(uint8 raceId, uint8 classId)> const& fn);
+
 struct LanguageDesc
 {
     Language lang_id;
@@ -724,10 +735,12 @@ static constexpr uint32 MAX_QUEST_MONEY_REWARDS = 10;
 typedef std::array<uint32, MAX_QUEST_MONEY_REWARDS> QuestMoneyRewardArray;
 typedef std::unordered_map<uint32, QuestMoneyRewardArray> QuestMoneyRewardStore;
 
+class CharCreateRulesTest;
 class PlayerDumpReader;
 
 class ObjectMgr
 {
+    friend class CharCreateRulesTest;
     friend class PlayerDumpReader;
 
 private:
@@ -785,6 +798,7 @@ public:
     ItemTemplate const* GetItemTemplate(uint32 entry);
     [[nodiscard]] ItemTemplateContainer const* GetItemTemplateStore() const { return &_itemTemplateStore; }
     [[nodiscard]] std::vector<ItemTemplate*> const* GetItemTemplateStoreFast() const { return &_itemTemplateStoreFast; }
+    [[nodiscard]] bool IsItemObtainSpell(uint32 spellId) const { return _itemObtainSpells.contains(spellId); }
 
     uint32 GetModelForTotem(SummonSlot totemSlot, Races race) const;
 
@@ -811,6 +825,7 @@ public:
     void GetPlayerClassLevelInfo(uint32 class_, uint8 level, PlayerClassLevelInfo* info) const;
 
     [[nodiscard]] PlayerInfo const* GetPlayerInfo(uint32 race, uint32 class_) const;
+    void SetPlayerInfoForTest(uint32 race, uint32 class_, PlayerInfo* info);
 
     void GetPlayerLevelInfo(uint32 race, uint32 class_, uint8 level, PlayerLevelInfo* info) const;
 
@@ -932,6 +947,9 @@ public:
         return nullptr;
     }
 
+    void AddRepSpilloverTemplateForTest(uint32 factionId, RepSpilloverTemplate const& repTemplate);
+    void RemoveRepSpilloverTemplateForTest(uint32 factionId);
+
     [[nodiscard]] PointOfInterest const* GetPointOfInterest(uint32 id) const
     {
         PointOfInterestContainer::const_iterator itr = _pointsOfInterestStore.find(id);
@@ -1046,6 +1064,7 @@ public:
     void LoadGameObjectSummons();
     void LoadSpawnGroupTemplates();
     void LoadSpawnGroups();
+    void LoadSpawnEntries();
     void LoadCreatures();
     void LoadCreatureSparring();
     void LoadLinkedRespawn();
@@ -1276,6 +1295,26 @@ public:
     }
     [[nodiscard]] SpawnData const* GetSpawnData(SpawnObjectType type, ObjectGuid::LowType spawnId) const;
 
+    [[nodiscard]] SpawnEntryList const* GetSpawnEntries(SpawnObjectType type, ObjectGuid::LowType spawnId) const
+    {
+        auto itr = _spawnEntryStore[type].find(spawnId);
+        return itr != _spawnEntryStore[type].end() ? &itr->second : nullptr;
+    }
+    [[nodiscard]] uint32 ChooseSpawnEntry(SpawnObjectType type, ObjectGuid::LowType spawnId, uint32 defaultEntry) const;
+    [[nodiscard]] SpawnGroupRollData const* GetSpawnGroupRollData(uint32 groupId, SpawnObjectType type) const
+    {
+        auto itr = _spawnGroupRollStore.find(groupId);
+        if (itr == _spawnGroupRollStore.end())
+            return nullptr;
+
+        SpawnGroupRollData const& roll = itr->second[type];
+        return roll.entries.empty() && !roll.hasChancedMembers ? nullptr : &roll;
+    }
+    [[nodiscard]] bool RollsSpawnEntry(SpawnData const* data, ObjectGuid::LowType spawnId) const
+    {
+        return GetSpawnEntries(data->type, spawnId) || GetSpawnGroupRollData(data->spawnGroupId, data->type);
+    }
+
     [[nodiscard]] SpawnGroupTemplateData const* GetSpawnGroupData(uint32 groupId) const
     {
         auto itr = _spawnGroupDataStore.find(groupId);
@@ -1325,6 +1364,16 @@ public:
         if (itr == _questLocaleStore.end()) return nullptr;
         return &itr->second;
     }
+
+    // For unit testing - allows populating quest locales without database
+    void AddQuestLocaleForTest(uint32 entry, LocaleConstant locale, std::string title);
+    void RemoveQuestLocaleForTest(uint32 entry);
+    // For unit testing - the caller removes the entry before tearing down the fixture
+    void AddCreatureTemplateForTest(CreatureTemplate const& creatureTemplate);
+    void RemoveCreatureTemplateForTest(uint32 entry);
+    // For unit testing - the caller owns the quest and removes it before freeing it
+    void AddQuestTemplateForTest(Quest* quest);
+    void RemoveQuestTemplateForTest(uint32 questId);
     [[nodiscard]] GossipMenuItemsLocale const* GetGossipMenuItemsLocale(uint32 entry) const
     {
         GossipMenuItemsLocaleContainer::const_iterator itr = _gossipMenuItemsLocaleStore.find(entry);
@@ -1396,6 +1445,8 @@ public:
     }
     [[nodiscard]] std::string GetAcoreString(uint32 entry, LocaleConstant locale) const;
     [[nodiscard]] std::string GetAcoreStringForDBCLocale(uint32 entry) const { return GetAcoreString(entry, DBCLocaleIndex); }
+    void AddAcoreStringForTest(uint32 entry, LocaleConstant locale, std::string content);
+    void RemoveAcoreStringForTest(uint32 entry);
     [[nodiscard]] LocaleConstant GetDBCLocaleIndex() const { return DBCLocaleIndex; }
     void SetDBCLocaleIndex(LocaleConstant locale) { DBCLocaleIndex = locale; }
 
@@ -1410,13 +1461,13 @@ public:
     // reserved names
     void LoadReservedPlayerNamesDB();
     void LoadReservedPlayerNamesDBC();
-    [[nodiscard]] bool IsReservedName(std::string_view name) const;
+    [[nodiscard]] bool IsReservedName(std::string_view name, LocaleConstant locale = TOTAL_LOCALES) const;
     void AddReservedPlayerName(std::string const& name);
 
     // profanity names
     void LoadProfanityNamesFromDB();
     void LoadProfanityNamesFromDBC();
-    [[nodiscard]] bool IsProfanityName(std::string_view name) const;
+    [[nodiscard]] bool IsProfanityName(std::string_view name, LocaleConstant locale = TOTAL_LOCALES) const;
     void AddProfanityPlayerName(std::string const& name);
 
     // chat filter (substring chat content filter)
@@ -1424,12 +1475,15 @@ public:
     [[nodiscard]] bool IsChatFiltered(std::string_view text) const;
 
     // name with valid structure and symbols
-    static uint8 CheckPlayerName(std::string_view name, bool create = false);
-    static PetNameInvalidReason CheckPetName(std::string_view name);
-    static bool IsValidCharterName(std::string_view name);
+    static uint8 CheckPlayerName(std::string_view name, bool create = false, LocaleConstant locale = TOTAL_LOCALES);
+    static PetNameInvalidReason CheckPetName(std::string_view name, LocaleConstant locale = TOTAL_LOCALES);
+    static bool IsValidCharterName(std::string_view name, LocaleConstant locale = TOTAL_LOCALES);
     static bool IsValidChannelName(std::string const& name);
 
-    static bool CheckDeclinedNames(std::wstring w_ownname, DeclinedName const& names);
+    // highest quest RequiredSkillPoints that is valid data, independent of a lowered MaxPlayerLevel
+    static uint32 GetMaxQuestRequiredSkillPoints();
+
+    static bool CheckDeclinedNames(std::wstring ownName, DeclinedName const& names);
 
     [[nodiscard]] GameTele const* GetGameTele(uint32 id) const
     {
@@ -1443,6 +1497,8 @@ public:
     bool DeleteGameTele(std::string_view name);
 
     Trainer::Trainer* GetTrainer(uint32 creatureId);
+    void AddTrainerForTest(uint32 creatureId, uint32 trainerId, Trainer::Type type, uint32 requirement);
+    void RemoveTrainerForTest(uint32 creatureId, uint32 trainerId);
     std::vector<Trainer::Trainer const*> const& GetClassTrainers(uint8 classId) const { return _classTrainers.at(classId); }
 
     [[nodiscard]] VendorItemData const* GetNpcVendorItemList(uint32 entry) const
@@ -1527,6 +1583,9 @@ public:
     }
 
     [[nodiscard]] uint32 GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) const;
+    // For unit testing - allows populating quest money rewards without database
+    void AddQuestMoneyRewardForTest(uint8 level, uint32 questMoneyDifficulty, uint32 money);
+    void RemoveQuestMoneyRewardForTest(uint8 level);
 private:
     // first free id for selected id type
     uint32 _auctionId; // pussywizard: accessed by a single thread
@@ -1584,13 +1643,20 @@ private:
     QuestRelations _creatureQuestRelations;
     QuestRelations _creatureQuestInvolvedRelations;
 
+    struct NameValidationRegexContainer;
+
+    [[nodiscard]] bool IsReservedNameDB(std::wstring const& wname) const;
+    [[nodiscard]] bool IsProfanityNameDB(std::wstring const& wname) const;
+
     //character reserved names
     typedef std::set<std::wstring> ReservedNamesContainer;
     ReservedNamesContainer _reservedNamesStore;
+    std::unique_ptr<NameValidationRegexContainer> _reservedNamesDbcValidators;
 
     //character profanity names
     typedef std::set<std::wstring> ProfanityNamesContainer;
     ProfanityNamesContainer _profanityNamesStore;
+    std::unique_ptr<NameValidationRegexContainer> _profanityNamesDbcValidators;
 
     //chat filter (Aho-Corasick automaton; matches any banned word as substring of input)
     std::unique_ptr<Acore::AhoCorasick<wchar_t>> _chatFilterAutomaton;
@@ -1672,6 +1738,19 @@ private:
     GameObjectDataContainer _gameObjectDataStore;
     SpawnGroupDataContainer _spawnGroupDataStore;
     SpawnGroupLinkContainer _spawnGroupMapStore;
+    std::array<SpawnEntryContainer, SPAWN_TYPE_MAX> _spawnEntryStore;
+    std::unordered_map<uint32, std::array<SpawnGroupRollData, SPAWN_TYPE_MAX>> _spawnGroupRollStore;
+    void LoadSpawnGroupEntries();
+    [[nodiscard]] bool IsCreatureDifficultyEntry(uint32 entry) const
+    {
+        for (auto const& entries : _difficultyEntries)
+            if (entries.count(entry))
+                return true;
+
+        return false;
+    }
+    uint32 LoadSpawnEntriesOfType(SpawnObjectType type, ObjectGuid::LowType spawnId = 0);
+    [[nodiscard]] bool IsValidSpawnEntry(SpawnObjectType type, ObjectGuid::LowType spawnId, uint32 entry);
     GameObjectLocaleContainer _gameObjectLocaleStore;
     GameObjectTemplateContainer _gameObjectTemplateStore;
     GameObjectTemplateAddonContainer _gameObjectTemplateAddonStore;
@@ -1683,6 +1762,7 @@ private:
     BroadcastTextContainer _broadcastTextStore;
     ItemTemplateContainer _itemTemplateStore;
     std::vector<ItemTemplate*> _itemTemplateStoreFast; // pussywizard
+    std::unordered_set<uint32> _itemObtainSpells; // spells any item template casts on obtain
     ItemLocaleContainer _itemLocaleStore;
     ItemSetNameLocaleContainer _itemSetNameLocaleStore;
     QuestLocaleContainer _questLocaleStore;

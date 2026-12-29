@@ -16,15 +16,18 @@
  */
 
 #include "AchievementCriteriaScript.h"
+#include "Containers.h"
 #include "CreatureAI.h"
 #include "CreatureScript.h"
+#include "DataMap.h"
+#include "GameObject.h"
 #include "Object.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
-#include "ScriptedEscortAI.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
@@ -278,6 +281,8 @@ enum Misc
     SUMMON_GROUP_ICECROWN_TENTACLES     = 2,
     SUMMON_GROUP_STORMWIND_TENTACLES    = 3,
 
+    SUMMON_GROUP_CLOUDS                 = 0,
+
     // ACTION_SARA_UPDATE_SUMMON_KEEPERS = 4, // defined in ulduar.h
 
     EVENT_PHASE_ONE                     = 1,
@@ -295,19 +300,13 @@ enum Misc
     DATA_GET_SARA_PHASE                 = 3,
     DATA_GET_DRIVE_ME_CRAZY             = 4,
     DATA_YOGG_SARON_HEALTH              = 5,
+
+    LOOT_MODE_REFORGED_HAMMER = 32
 };
 
 struct LocationsXY
 {
     float x, y, z;
-};
-
-Position const GossipKeepersPos[4] =
-{
-    {1945.6823f, 33.342014f, 411.44083f, 5.270895f}, // Freya
-    {1945.7609f, -81.52171f,  411.4407f, 1.029744f}, // Hodir
-    {2028.7656f,  17.42014f, 411.44458f, 3.857178f}, // Mimiron
-    {2028.8219f, -65.73573f, 411.44257f, 2.460914f}  // Thorim
 };
 
 const Position KeepersPos[4] =
@@ -319,7 +318,6 @@ const Position KeepersPos[4] =
 };
 
 const uint32 TABLE_KEEPER_ENTRY[4] = {NPC_FREYA_KEEPER, NPC_HODIR_KEEPER, NPC_MIMIRON_KEEPER, NPC_THORIM_KEEPER};
-const uint32 TABLE_GOSSIP_ENTRY[4] = {NPC_FREYA_GOSSIP, NPC_HODIR_GOSSIP, NPC_MIMIRON_GOSSIP, NPC_THORIM_GOSSIP};
 
 static LocationsXY yoggPortalLoc[] =
 {
@@ -437,14 +435,7 @@ struct boss_yoggsaron_sara : public ScriptedAI
 
     void SpawnClouds()
     {
-        for (uint8 i = 0; i < 6; ++i)
-        {
-            float Zplus = i > 2 ? (i - 2) * 1.6f : 0;
-            if (i % 2)
-                me->SummonCreature(NPC_OMINOUS_CLOUD, me->GetPositionX() + 8 + i * 7, me->GetPositionY() + 8 + i * 7, 326 + Zplus, 0);
-            else
-                me->SummonCreature(NPC_OMINOUS_CLOUD, me->GetPositionX() - 8 - i * 7, me->GetPositionY() - 8 - i * 7, 326 + Zplus, 0);
-        }
+        me->SummonCreatureGroup(SUMMON_GROUP_CLOUDS);
     }
 
     void EnterEvadeMode(EvadeReason why) override
@@ -580,11 +571,8 @@ struct boss_yoggsaron_sara : public ScriptedAI
             DATA_MIMIRON_GOSSIP, DATA_THORIM_GOSSIP
         };
         for (uint8 i = KEEPER_FREYA; i <= KEEPER_THORIM; i++)
-        {
-            summons.DespawnEntry(TABLE_GOSSIP_ENTRY[i]);
             if (Creature* keeper = _instance->GetCreature(gossipData[i]))
                 keeper->DespawnOrUnsummon();
-        }
     }
 
     void UpdateKeeperSpawns()
@@ -735,10 +723,6 @@ struct boss_yoggsaron_sara : public ScriptedAI
             summons.DespawnEntry(NPC_CONSTRICTOR_TENTACLE);
             summons.DespawnEntry(NPC_CORRUPTOR_TENTACLE);
             summons.DespawnEntry(NPC_BRAIN_OF_YOGG_SARON);
-            summons.DespawnEntry(NPC_MIMIRON_GOSSIP);
-            summons.DespawnEntry(NPC_HODIR_GOSSIP);
-            summons.DespawnEntry(NPC_FREYA_GOSSIP);
-            summons.DespawnEntry(NPC_THORIM_GOSSIP);
             summons.DespawnEntry(NPC_MIMIRON_KEEPER);
             summons.DespawnEntry(NPC_HODIR_KEEPER);
             summons.DespawnEntry(NPC_FREYA_KEEPER);
@@ -980,7 +964,7 @@ struct boss_yoggsaron_sara : public ScriptedAI
                 events.Repeat(Milliseconds(uint32((30000 + urand(0, 10000))* _summonSpeed)));
                 break;
             case EVENT_SARA_P2_BRAIN_LINK:
-                me->CastCustomSpell(SPELL_BRAIN_LINK, SPELLVALUE_MAX_TARGETS, 1, me, false);
+                DoCastSelf(SPELL_BRAIN_LINK);
                 events.Repeat(30s);
                 break;
             case EVENT_SARA_P2_OPEN_PORTALS:
@@ -1038,13 +1022,14 @@ struct boss_yoggsaron_sara : public ScriptedAI
     }
 };
 
-struct boss_yoggsaron_cloud : public npc_escortAI
+struct boss_yoggsaron_cloud : public PassiveAI
 {
-    boss_yoggsaron_cloud(Creature* creature) : npc_escortAI(creature)
+    static bool clockwise;
+
+    boss_yoggsaron_cloud(Creature* creature) : PassiveAI(creature)
     {
-        InitWaypoint();
         Reset();
-        Start(false, ObjectGuid::Empty, nullptr, false, true);
+        MoveCircle();
     }
 
     uint32 _checkTimer;
@@ -1059,11 +1044,6 @@ struct boss_yoggsaron_cloud : public npc_escortAI
             if (Creature* sara = me->GetInstanceScript()->GetCreature(DATA_SARA))
                 sara->AI()->JustSummoned(cr);
     }
-
-    void MoveInLineOfSight(Unit*  /*who*/) override {}
-    void AttackStart(Unit*  /*who*/) override {}
-    using CreatureAI::WaypointReached;
-    void WaypointReached(uint32  /*point*/) override {}
 
     void Reset() override
     {
@@ -1085,28 +1065,14 @@ struct boss_yoggsaron_cloud : public npc_escortAI
         }
     }
 
-    void InitWaypoint()
+    void MoveCircle()
     {
-        float dist = Middle.GetExactDist(me);
-        if (me->GetPositionX() > Middle.GetPositionX())
-        {
-            for (uint8 i = 0; i <= dist; ++i)
-            {
-                float angle = M_PI * 2 / dist * i;
-                AddWaypoint(i, Middle.GetPositionX() + dist * cos(angle), Middle.GetPositionY() + dist * std::sin(angle), me->GetPositionZ(), 0);
-            }
-        }
-        else
-        {
-            for (uint8 i = 0; i <= dist; ++i)
-            {
-                float angle = M_PI * 2 - (M_PI * 2 / dist * i);
-                AddWaypoint(i, Middle.GetPositionX() + dist * cos(angle), Middle.GetPositionY() + dist * std::sin(angle), me->GetPositionZ(), 0);
-            }
-        }
+        me->GetMotionMaster()->MoveCirclePath(Middle.GetPositionX(), Middle.GetPositionY(), me->GetPositionZ(),
+            Middle.GetExactDist2d(me), clockwise, 16);
+        clockwise = !clockwise;
     }
 
-    void UpdateEscortAI(uint32 diff) override
+    void UpdateAI(uint32 diff) override
     {
         _checkTimer += diff;
         if (_checkTimer >= 500 && !_isSummoning)
@@ -1124,38 +1090,77 @@ struct boss_yoggsaron_cloud : public npc_escortAI
     }
 };
 
+bool boss_yoggsaron_cloud::clockwise = true;
+
 struct boss_yoggsaron_guardian_of_ys : public ScriptedAI
 {
     boss_yoggsaron_guardian_of_ys(Creature* creature) : ScriptedAI(creature) { }
 
-    uint32 _spellTimer;
-
     void Reset() override
     {
-        _spellTimer = 0;
-        me->SetInCombatWithZone();
+        scheduler.CancelAll();
+        _dying = false;
+        me->SetReactState(REACT_PASSIVE);
+
+        // Plain scheduler task: a unique timed event would stay latched after an evade and never re-arm
+        scheduler.Schedule(1s, [this](TaskContext /*context*/)
+        {
+            me->SetReactState(REACT_AGGRESSIVE);
+            me->SetInCombatWithZone();
+            if (Unit* target = SelectTarget(SelectTargetMethod::Random, 0))
+            {
+                // Zone combat gives every player equal threat; lead with the random pick so it keeps the guardian
+                me->AddThreat(target, 1.0f);
+                AttackStart(target);
+            }
+        });
+
+        ScheduleTimedEvent(8s, [this]
+        {
+            if (!_dying && me->GetVictim())
+                DoCastSelf(SPELL_DARK_VOLLEY);
+        }, 8s);
     }
 
-    void JustDied(Unit*) override
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*damagetype*/, SpellSchoolMask /*damageSchoolMask*/) override
     {
+        if (_dying)
+        {
+            damage = 0;
+            return;
+        }
+
+        if (damage < me->GetHealth())
+            return;
+
+        damage = me->GetHealth() - 1;
+        _dying = true;
+        me->InterruptNonMeleeSpells(false);
         DoCastAOE(SPELL_SHADOW_NOVA, true);
+
+        ScheduleUniqueTimedEvent(100ms, [this]()
+        {
+            me->KillSelf();
+        }, 1);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
         DoCastAOE(SPELL_SHADOW_NOVA_SARA, true);
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
-            return;
+        scheduler.Update(diff);
 
-        _spellTimer += diff;
-        if (_spellTimer > 8000)
-        {
-            me->CastSpell(me, SPELL_DARK_VOLLEY, false);
-            _spellTimer = 0;
-        }
+        if (_dying || !UpdateVictim())
+            return;
 
         DoMeleeAttackIfReady();
     }
+
+private:
+    bool _dying = false;
 };
 
 struct boss_yoggsaron : public ScriptedAI
@@ -1227,6 +1232,9 @@ struct boss_yoggsaron : public ScriptedAI
         {
             me->KillSelf();
         }, 500ms);
+
+        if (me->HasAura(SPELL_IN_THE_MAWS_OF_THE_OLD_GOD))
+            me->AddLootMode(LOOT_MODE_REFORGED_HAMMER);
     }
 
     void JustDied(Unit*  /*who*/) override
@@ -1320,12 +1328,6 @@ struct boss_yoggsaron : public ScriptedAI
     {
         if (param == DATA_YOGG_SARON_HEALTH)
             me->SetHealth(me->GetMaxHealth() * value / 100.0f);
-    }
-
-    void SpellHit(Unit*  /*caster*/, SpellInfo const* spellInfo) override
-    {
-        if (spellInfo->Id == SPELL_IN_THE_MAWS_OF_THE_OLD_GOD)
-            me->AddLootMode(32);
     }
 
     void UpdateAI(uint32 diff) override
@@ -1730,6 +1732,16 @@ struct boss_yoggsaron_corruptor_tentacle : public ScriptedAI
     boss_yoggsaron_corruptor_tentacle(Creature* creature) : ScriptedAI(creature)
     {
         me->SetCombatMovement(false);
+
+        scheduler.SetValidator([this]
+        {
+            return !me->HasUnitState(UNIT_STATE_CASTING);
+        });
+    }
+
+    void Reset() override
+    {
+        scheduler.CancelAll();
     }
 
     void DoAction(int32 param) override
@@ -1758,16 +1770,18 @@ struct boss_yoggsaron_corruptor_tentacle : public ScriptedAI
         return target;
     }
 
-    void UpdateAI(uint32  /*diff*/) override
+    void JustEngagedWith(Unit* /*who*/) override
     {
-        if (me->HasUnitState(UNIT_STATE_CASTING))
-            return;
-
-        if (Unit* target = SelectCorruptionTarget())
+        ScheduleTimedEvent(500ms, [&]
         {
-            uint32 spellid = RAND(SPELL_APATHY, SPELL_BLACK_PLAGUE, SPELL_DRAINING_POISON, SPELL_CURSE_OF_DOOM);
-            me->CastSpell(target, spellid, false);
-        }
+            if (Unit* target = SelectCorruptionTarget())
+                DoCast(target, RAND(SPELL_APATHY, SPELL_BLACK_PLAGUE, SPELL_DRAINING_POISON, SPELL_CURSE_OF_DOOM));
+        }, 2s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        scheduler.Update(diff);
     }
 };
 
@@ -2423,12 +2437,24 @@ class spell_yogg_saron_diminish_power_aura : public AuraScript
 {
     PrepareAuraScript(spell_yogg_saron_diminish_power_aura);
 
+    static bool IsJudgementDamageSpell(SpellInfo const* spellInfo)
+    {
+        return spellInfo &&
+            spellInfo->SpellFamilyName == SPELLFAMILY_PALADIN &&
+            (spellInfo->SpellFamilyFlags[0] & 0x800000);
+    }
+
     // Serverside proc (no triggered spell in DBC): taken melee hits and melee
     // abilities break the Diminish Power channel. Sniffed: only the active
     // channel breaks, the initial 1.5s cast is not interruptible by damage
-    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
+    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& eventInfo)
     {
         PreventDefaultAction();
+
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        if (!damageInfo || !damageInfo->GetDamage() || IsJudgementDamageSpell(eventInfo.GetSpellInfo()))
+            return;
+
         if (Spell* spell = GetTarget()->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             if (spell->getState() == SPELL_STATE_CASTING)
                 GetTarget()->InterruptSpell(CURRENT_CHANNELED_SPELL);
@@ -2441,20 +2467,49 @@ class spell_yogg_saron_diminish_power_aura : public AuraScript
 };
 
 // 63802 - Brain Link
+struct BrainLinkTargets : public DataMap::Base
+{
+    ObjectGuid first;
+    ObjectGuid second;
+};
+
+// Stores the two targets selected for a Brain Link cast on the caster.
+static char const* const BrainLinkTargetsKey = "spell_yogg_saron_brain_link";
+
 class spell_yogg_saron_brain_link : public SpellScript
 {
     PrepareSpellScript(spell_yogg_saron_brain_link);
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        std::list<WorldObject*> templayerList;
-        for (std::list<WorldObject*>::iterator itr = targets.begin(); itr != targets.end(); ++itr)
-            if ((*itr)->GetPositionZ() > 300.0f)
-                templayerList.push_back(*itr);
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
 
-        targets.clear();
-        for (std::list<WorldObject*>::iterator itr = templayerList.begin(); itr != templayerList.end(); ++itr)
-            targets.push_back(*itr);
+        BrainLinkTargets* brainLinkTargets = caster->CustomData.GetDefault<BrainLinkTargets>(BrainLinkTargetsKey);
+        brainLinkTargets->first.Clear();
+        brainLinkTargets->second.Clear();
+
+        std::list<WorldObject*> filteredTargets;
+        for (WorldObject* target : targets)
+        {
+            Unit* unit = target->ToUnit();
+            if (!unit || unit->GetPositionZ() <= 300.0f || unit->HasAura(SPELL_BRAIN_LINK))
+                continue;
+
+            filteredTargets.push_back(target);
+        }
+
+        targets.swap(filteredTargets);
+        if (targets.size() > 2)
+            Acore::Containers::RandomResize(targets, 2);
+
+        if (targets.size() != 2)
+            return;
+
+        auto itr = targets.begin();
+        brainLinkTargets->first = (*itr++)->GetGUID();
+        brainLinkTargets->second = (*itr)->GetGUID();
     }
 
     void Register() override
@@ -2475,25 +2530,32 @@ class spell_yogg_saron_brain_link_aura : public AuraScript
     void HandleOnEffectApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         PreventDefaultAction();
-        Player* target = nullptr;
-        Map::PlayerList const& playerList = GetUnitOwner()->GetMap()->GetPlayers();
-        uint8 _offset = urand(0, playerList.getSize() - 1);
-        uint8 _counter = 0;
-        for(Map::PlayerList::const_iterator itr = playerList.begin(); itr != playerList.end(); ++itr, ++_counter)
-        {
-            if (itr->GetSource() == GetUnitOwner() || GetUnitOwner()->GetDistance(itr->GetSource()) > 50.0f || !itr->GetSource()->IsAlive() || itr->GetSource()->IsGameMaster())
-                continue;
+        Unit* owner = GetUnitOwner();
+        Unit* caster = GetCaster();
+        BrainLinkTargets* brainLinkTargets = caster ? caster->CustomData.Get<BrainLinkTargets>(BrainLinkTargetsKey) : nullptr;
 
-            if (_counter <= _offset || !target)
-                target = itr->GetSource();
-            else
-                break;
+        if (!brainLinkTargets)
+        {
+            SetDuration(0);
+            return;
         }
 
-        if (!target)
-            SetDuration(0);
+        if (brainLinkTargets->first == owner->GetGUID())
+            _targetGUID = brainLinkTargets->second;
+        else if (brainLinkTargets->second == owner->GetGUID())
+            _targetGUID = brainLinkTargets->first;
         else
-            _targetGUID = target->GetGUID();
+        {
+            SetDuration(0);
+            return;
+        }
+
+        Unit* target = ObjectAccessor::GetUnit(*owner, _targetGUID);
+        if (!target || !target->IsAlive())
+        {
+            _targetGUID = ObjectGuid::Empty;
+            SetDuration(0);
+        }
     }
 
     void OnPeriodic(AuraEffect const*  /*aurEff*/)
@@ -2513,10 +2575,7 @@ class spell_yogg_saron_brain_link_aura : public AuraScript
         }
 
         if (owner->GetDistance(_target) > 20.0f)
-        {
             owner->CastSpell(_target, SPELL_BRAIN_LINK_DAMAGE, true);
-            owner->CastSpell(owner, SPELL_BRAIN_LINK_DAMAGE, true);
-        }
         else
             owner->CastSpell(_target, SPELL_BRAIN_LINK_OK, true);
     }
@@ -2677,11 +2736,11 @@ class spell_yogg_saron_protective_gaze_aura : public AuraScript
     void Absorb(AuraEffect* /*aurEff*/, DamageInfo& dmgInfo, uint32& absorbAmount)
     {
         Unit* target = GetTarget();
-        if (dmgInfo.GetDamage() < target->GetHealth() || !GetCaster() || GetCaster()->ToCreature()->HasSpellCooldown(SPELL_HODIR_FLASH_FREEZE))
+        if (dmgInfo.GetDamage() < target->GetHealth() || !GetCaster() || GetCaster()->ToCreature()->GetSpellHistory()->HasCooldown(SPELL_HODIR_FLASH_FREEZE))
             return;
 
         target->CastSpell(target, SPELL_HODIR_FLASH_FREEZE, true);
-        GetCaster()->AddSpellCooldown(SPELL_HODIR_FLASH_FREEZE, 0, 0);
+        GetCaster()->GetSpellHistory()->StartCooldown(sSpellMgr->AssertSpellInfo(SPELL_HODIR_FLASH_FREEZE), 0);
         absorbAmount = dmgInfo.GetDamage();
     }
 

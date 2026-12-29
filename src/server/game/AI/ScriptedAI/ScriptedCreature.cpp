@@ -15,13 +15,14 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "ScriptedCreature.h"
 #include "Cell.h"
 #include "CellImpl.h"
 #include "Containers.h"
+#include "DBCStores.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "ObjectMgr.h"
-#include "ScriptedCreature.h"
 #include "Spell.h"
 #include "TemporarySummon.h"
 
@@ -215,6 +216,8 @@ ScriptedAI::ScriptedAI(Creature* creature) : CreatureAI(creature),
     _invincible = false;
     _canAutoAttack = true;
 }
+
+ScriptedAI::~ScriptedAI() = default;
 
 void ScriptedAI::AttackStartNoMove(Unit* who)
 {
@@ -618,7 +621,11 @@ BossAI::BossAI(Creature* creature, uint32 bossId) : ScriptedAI(creature),
 {
     callForHelpRange = 0.0f;
     if (instance)
+    {
         SetBoundary(instance->GetBossBoundary(bossId));
+        if (creature->GetSpawnId())
+            instance->RegisterBossSpawn(creature->GetSpawnId(), bossId);
+    }
 
     // Prevents updating the scheduler's timer while the creature is casting.
     // Clear it in the script if you need it to update while the creature is casting.
@@ -627,6 +634,8 @@ BossAI::BossAI(Creature* creature, uint32 bossId) : ScriptedAI(creature),
         return !me->IsActionPreventedByCasting();
     });
 }
+
+BossAI::~BossAI() = default;
 
 bool BossAI::CanRespawn()
 {
@@ -674,13 +683,13 @@ void BossAI::_JustDied()
     }
 }
 
-void BossAI::_JustEngagedWith()
+void BossAI::_JustEngagedWith(Unit* who)
 {
     me->SetCombatPulseDelay(5);
     me->setActive(true);
     DoZoneInCombat();
     ScheduleTasks();
-    if (callForHelpRange)
+    if (callForHelpRange > 0.0f)
     {
         ScheduleTimedEvent(0ms, [&]
         {
@@ -690,7 +699,7 @@ void BossAI::_JustEngagedWith()
     if (instance)
     {
         // bosses do not respawn, check only on enter combat
-        if (!instance->CheckRequiredBosses(_bossId))
+        if (!instance->CheckRequiredBosses(_bossId, who ? who->ToPlayer() : nullptr))
         {
             EnterEvadeMode();
             return;
@@ -877,6 +886,8 @@ WorldBossAI::WorldBossAI(Creature* creature) :
     summons(creature)
 {
 }
+
+WorldBossAI::~WorldBossAI() = default;
 
 void WorldBossAI::_Reset()
 {

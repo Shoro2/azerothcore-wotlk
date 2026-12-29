@@ -73,6 +73,7 @@ enum SpellData
     NPC_BURST_TARGET                                = 34211,
 
     SPELL_SPINNING_UP                               = 63414,
+    SPELL_LASER_BARRAGE_ROOT                        = 66490,
 
     // PHASE 3:
     SPELL_PLASMA_BALL_P1                            = 63689,
@@ -154,6 +155,8 @@ enum HardMode
     SPELL_ENTER_VEHICLE_2                           = 63314,
     SPELL_ENTER_VEHICLE_4                           = 63316,
 };
+
+constexpr uint32 MIMIRON_MAX_ACTIVE_FLAMES = 75;
 
 enum EVENTS
 {
@@ -299,6 +302,7 @@ struct boss_mimiron : public BossAI
         _achievBombBot = false;
         _achievRocketStrike = false;
         _allowedFlameSpreadTime = 0;
+        _activeFlames.clear();
         _outOfCombatTimer = 0;
         _changeAllowedFlameSpreadTime = false;
         ResetGameObjects();
@@ -306,6 +310,21 @@ struct boss_mimiron : public BossAI
 
         if (!instance->IsBossDone(BOSS_MIMIRON))
             _Reset();
+    }
+
+    void RegisterFlame(ObjectGuid guid)
+    {
+        _activeFlames.push_back(guid);
+    }
+
+    void UnregisterFlame(ObjectGuid guid)
+    {
+        _activeFlames.remove(guid);
+    }
+
+    uint32 GetActiveFlameCount() const
+    {
+        return static_cast<uint32>(_activeFlames.size());
     }
 
     void AttackStart(Unit* who) override
@@ -792,7 +811,7 @@ struct boss_mimiron : public BossAI
         if (spellInfo->Id == SPELL_TELEPORT)
         {
             me->DespawnOrUnsummon();
-            instance->SetData(EVENT_KEEPER_TELEPORTED, DONE);
+            instance->SetData(DATA_KEEPER_TELEPORTED, DONE);
         }
     }
 
@@ -939,6 +958,7 @@ private:
     bool _changeAllowedFlameSpreadTime;
     uint8 _minutesTalkNum;
     uint32 _outOfCombatTimer;
+    GuidList _activeFlames;
 };
 
 struct npc_ulduar_leviathan_mkii : public ScriptedAI
@@ -1080,7 +1100,11 @@ struct npc_ulduar_leviathan_mkii : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        // Sniffed: the barrage root drops the MK II's target until it wears off. Picking a victim
+        // would turn the rooted MK II on the server only, and the phase 4 beam is drawn relative to it.
+        if (me->HasAura(SPELL_LASER_BARRAGE_ROOT))
+            me->AttackStop();
+        else if (!UpdateVictim())
             return;
 
         _events.Update(diff);
@@ -1438,6 +1462,16 @@ struct npc_ulduar_vx001 : public ScriptedAI
                 // Sniffed: the target is parked on the DB Target from the cast until the barrage ends
                 if (Creature* dbTarget = instance->GetCreature(DATA_MIMIRON_DB_TARGET))
                     me->SetTarget(dbTarget->GetGUID());
+
+                if (Unit* vehicle = me->GetVehicleBase())
+                {
+                    // Phase 4 sends the beam relative to the MK II, so the client needs the facing its victim
+                    // left it with: SetInFront turns it on the server only
+                    vehicle->SetFacingTo(vehicle->GetOrientation());
+                    vehicle->SetEmoteState(EMOTE_STATE_CUSTOM_SPELL_01);
+                    vehicle->HandleEmoteCommand(EMOTE_STATE_CUSTOM_SPELL_01);
+                }
+
                 FaceBarrageArc(me);
                 // untargeted: conditions send EFFECT_0 to the DB Target (channel object, barrage
                 // chain) and EFFECT_1 to the MK II (self-cast 66490 root+pacify for the barrage)
@@ -1451,11 +1485,6 @@ struct npc_ulduar_vx001 : public ScriptedAI
                         context.Repeat();
                     }
                 });
-                if (Unit* vehicle = me->GetVehicleBase())
-                {
-                    vehicle->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_CUSTOM_SPELL_01);
-                    vehicle->HandleEmoteCommand(EMOTE_STATE_CUSTOM_SPELL_01);
-                }
                 _events.RescheduleEvent((_phase == 2 ? EVENT_SPELL_RAPID_BURST : EVENT_HAND_PULSE), 14s + 500ms);
                 break;
             case EVENT_FLAME_SUPPRESSION_10:
@@ -1626,7 +1655,7 @@ struct npc_ulduar_aerial_command_unit : public ScriptedAI
                 me->RemoveUnitMovementFlag(MOVEMENTFLAG_HOVER);
                 me->GetMotionMaster()->MoveFall();
                 me->SetHover(false);
-                _events.DelayEvents(25s);
+                _events.DelayEvents(23s);
                 break;
             case DO_ENABLE_AERIAL:
                 if (_isDefeated)
@@ -1698,7 +1727,7 @@ struct npc_ulduar_aerial_command_unit : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (me->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || me->HasAura(SPELL_MAGNETIC_CORE))
+        if (me->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
             return;
 
         if (!UpdateVictim())
@@ -1741,7 +1770,8 @@ struct npc_ulduar_aerial_command_unit : public ScriptedAI
                 break;
         }
 
-        DoSpellAttackIfReady(_phase == 3 ? SPELL_PLASMA_BALL_P1 : SPELL_PLASMA_BALL_P2);
+        if (!me->HasAura(SPELL_MAGNETIC_CORE))
+            DoSpellAttackIfReady(_phase == 3 ? SPELL_PLASMA_BALL_P1 : SPELL_PLASMA_BALL_P2);
     }
 
     void MoveInLineOfSight(Unit* /*mover*/) override {}
@@ -2242,11 +2272,14 @@ struct npc_ulduar_flames_initial : public NullCreatureAI
         _createTime = GameTime::GetGameTime().count();
         _events.Reset();
         _events.ScheduleEvent(EVENT_FLAMES_SPREAD, 5750ms);
-        if (Creature* flame = me->SummonCreature(NPC_FLAMES_SPREAD, me->GetPositionX(), me->GetPositionY(), 364.32f, 0.0f))
-        {
-            _flameList.push_back(flame->GetGUID());
-            flame->CastSpell(flame, SPELL_FLAMES_AURA, true);
-        }
+        if (boss_mimiron* mimironAI = GetMimironAI())
+            if (mimironAI->GetActiveFlameCount() < MIMIRON_MAX_ACTIVE_FLAMES)
+                if (Creature* flame = me->SummonCreature(NPC_FLAMES_SPREAD, me->GetPositionX(), me->GetPositionY(), 364.32f, 0.0f))
+                {
+                    _flameList.push_back(flame->GetGUID());
+                    mimironAI->RegisterFlame(flame->GetGUID());
+                    flame->CastSpell(flame, SPELL_FLAMES_AURA, true);
+                }
     }
 
     void DoAction(int32 action) override
@@ -2257,23 +2290,36 @@ struct npc_ulduar_flames_initial : public NullCreatureAI
 
     void SpreadFlame(float x, float y)
     {
-        if (Creature* flame = me->SummonCreature(NPC_FLAMES_SPREAD, x, y, 364.32f, 0.0f))
-        {
-            _flameList.push_back(flame->GetGUID());
-            if (Creature* c = me->FindNearestCreature(NPC_FLAMES_SPREAD, 10.0f))
-                if (c->GetExactDist2d(flame->GetPositionX(), flame->GetPositionY()) <= 4.0f)
-                    return;
-            flame->CastSpell(flame, SPELL_FLAMES_AURA, true);
-        }
+        if (boss_mimiron* mimironAI = GetMimironAI())
+            if (mimironAI->GetActiveFlameCount() < MIMIRON_MAX_ACTIVE_FLAMES)
+                if (Creature* flame = me->SummonCreature(NPC_FLAMES_SPREAD, x, y, 364.32f, 0.0f))
+                {
+                    if (Creature* c = me->FindNearestCreature(NPC_FLAMES_SPREAD, 10.0f))
+                        if (c->GetExactDist2d(flame->GetPositionX(), flame->GetPositionY()) <= 4.0f)
+                        {
+                            flame->DespawnOrUnsummon();
+                            return;
+                        }
+
+                    _flameList.push_back(flame->GetGUID());
+                    mimironAI->RegisterFlame(flame->GetGUID());
+                    flame->CastSpell(flame, SPELL_FLAMES_AURA, true);
+                }
     }
 
     void RemoveFlame(ObjectGuid guid)
     {
         _flameList.remove(guid);
+        if (boss_mimiron* mimironAI = GetMimironAI())
+            mimironAI->UnregisterFlame(guid);
     }
 
     void RemoveAll()
     {
+        if (boss_mimiron* mimironAI = GetMimironAI())
+            for (ObjectGuid const& guid : _flameList)
+                mimironAI->UnregisterFlame(guid);
+
         for (ObjectGuid const& guid : _flameList)
             if (Creature* c = ObjectAccessor::GetCreature(*me, guid))
                 c->DespawnOrUnsummon();
@@ -2338,6 +2384,14 @@ struct npc_ulduar_flames_initial : public NullCreatureAI
     }
 
 private:
+    boss_mimiron* GetMimironAI() const
+    {
+        if (InstanceScript* instance = me->GetInstanceScript())
+            if (Creature* mimiron = instance->GetCreature(BOSS_MIMIRON))
+                return CAST_AI(boss_mimiron, mimiron->AI());
+        return nullptr;
+    }
+
     GuidList _flameList;
     EventMap _events;
     uint32 _createTime;

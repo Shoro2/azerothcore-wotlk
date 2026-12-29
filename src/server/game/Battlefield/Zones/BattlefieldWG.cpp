@@ -19,18 +19,20 @@
 /// @todo: Use spell victory/defeat in wg instead of RewardMarkOfHonor() && RewardHonor
 /// @todo: Add proper implement of achievement
 
-#include "AreaDefines.h"
 #include "BattlefieldWG.h"
-#include "ScriptMgr.h"
+#include "AreaDefines.h"
+#include "Battleground.h"
 #include "Chat.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
 #include "MapMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "WorldConfig.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include "WorldStateDefines.h"
@@ -199,16 +201,24 @@ bool BattlefieldWG::SetupBattlefield()
             if (!player->HasAura(SPELL_WAITING_FOR_RESURRECT))
                 return;
 
+            if (!player->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+            {
+                player->RemoveAurasDueToSpell(SPELL_WAITING_FOR_RESURRECT);
+                return;
+            }
+
             TeamId team = player->GetTeamId();
             Unit* closestSpirit = nullptr;
             float closestDist = -1.0f;
             for (BfGraveyard* gy : GraveyardList)
             {
-                if (!gy)
+                if (!gy || gy->GetControlTeamId() != team)
                     continue;
+
                 Unit* spirit = ObjectAccessor::GetCreature(*player, gy->GetSpiritGuide(team));
                 if (!spirit)
                     continue;
+
                 float dist = player->GetDistance(spirit);
                 if (closestDist < 0.0f || dist < closestDist)
                 {
@@ -217,8 +227,13 @@ bool BattlefieldWG::SetupBattlefield()
                 }
             }
 
-            if (closestSpirit)
-                closestSpirit->CastSpell(closestSpirit, SPELL_SPIRIT_HEAL, true);
+            if (!closestSpirit || closestDist > AREA_SPIRIT_HEALER_RANGE)
+            {
+                player->RemoveAurasDueToSpell(SPELL_WAITING_FOR_RESURRECT);
+                return;
+            }
+
+            closestSpirit->CastSpell(closestSpirit, SPELL_SPIRIT_HEAL, true);
 
             player->CastSpell(player, SPELL_RESURRECTION_VISUAL, true);
             player->ResurrectPlayer(1.0f);
@@ -315,7 +330,8 @@ void BattlefieldWG::OnBattleStart()
     });
 
     if (sWorld->getBoolConfig(CONFIG_BATTLEGROUND_QUEUE_ANNOUNCER_ENABLE))
-        ChatHandler(nullptr).SendWorldText(BATTLEFIELD_WG_WORLD_START_MESSAGE);
+        ChatHandler(nullptr).SendWorldTextOptional(BATTLEFIELD_WG_WORLD_START_MESSAGE,
+            ANNOUNCER_FLAG_DISABLE_PVP_START);
 }
 
 void BattlefieldWG::UpdateCounterVehicle(bool init)
@@ -1021,7 +1037,7 @@ void BattlefieldWG::FillInitialWorldStates(WorldPackets::WorldState::InitWorldSt
     packet.Worldstates.emplace_back(WORLD_STATE_BATTLEFIELD_WG_ICON_ACTIVE, iconActive ? 1 : 0);
 
     for (uint32 i = 0; i < 2; ++i)
-        packet.Worldstates.emplace_back(ClockWorldState[i], GameTime::GetGameTime().count() + timer);
+        packet.Worldstates.emplace_back(ClockWorldState[i], int32(GameTime::GetGameTime().count() + timer));
 
     packet.Worldstates.emplace_back(WORLD_STATE_BATTLEFIELD_WG_VEHICLE_H, GetData(BATTLEFIELD_WG_DATA_VEHICLE_H));
     packet.Worldstates.emplace_back(WORLD_STATE_BATTLEFIELD_WG_MAX_VEHICLE_H, GetData(BATTLEFIELD_WG_DATA_MAX_VEHICLE_H));

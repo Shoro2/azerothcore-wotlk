@@ -23,17 +23,22 @@
 #include "Cell.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "DBCStores.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Group.h"
+#include "Mail.h"
+#include "ObjectMgr.h"
 #include "Pet.h"
 #include "ReputationMgr.h"
 #include "SkillDiscovery.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
 #include "Unit.h"
 #include "Vehicle.h"
+#include "WorldConfig.h"
 #include <array>
 #include <cmath>
 /*
@@ -256,7 +261,7 @@ class spell_the_flag_of_ownership : public SpellScript
 
         if (!haveTarget)
         {
-            caster->ToPlayer()->RemoveSpellCooldown(GetSpellInfo()->Id, true);
+            caster->ToPlayer()->GetSpellHistory()->ResetCooldown(GetSpellInfo()->Id, true);
             Spell::SendCastResult(caster->ToPlayer(), GetSpellInfo(), 0, SPELL_FAILED_BAD_TARGETS);
         }
     }
@@ -329,9 +334,15 @@ class spell_gen_mine_sweeper : public SpellScript
 
     void HandleSchoolDMG(SpellEffIndex  /*effIndex*/)
     {
-        Unit* caster = GetCaster();
         Player* target = GetHitPlayer();
         if (!target)
+            return;
+
+        // land mines are gameobject casters - knock the player back from the mine itself
+        WorldObject* caster = GetCaster();
+        if (!caster)
+            caster = GetGObjCaster();
+        if (!caster)
             return;
 
         target->RemoveAurasByType(SPELL_AURA_MOUNTED);
@@ -622,11 +633,18 @@ class spell_gen_rallying_cry_of_the_dragonslayer : public SpellScript
     {
         targets.clear();
 
+        // can be cast by a unit (head turn-in npcs) or by the Rallying Call trap gameobject
+        WorldObject* caster = GetCaster();
+        if (!caster)
+            caster = GetGObjCaster();
+        if (!caster)
+            return;
+
         uint32 zoneId = AREA_STORMWIND_CITY;
-        if (GetCaster()->GetMapId() == MAP_KALIMDOR)
+        if (caster->GetMapId() == MAP_KALIMDOR)
             zoneId = AREA_ORGRIMMAR;
 
-        Map::PlayerList const& pList = GetCaster()->GetMap()->GetPlayers();
+        Map::PlayerList const& pList = caster->GetMap()->GetPlayers();
         for (Map::PlayerList::const_iterator itr = pList.begin(); itr != pList.end(); ++itr)
             if (itr->GetSource()->GetZoneId() == zoneId)
                 targets.push_back(itr->GetSource());
@@ -829,39 +847,6 @@ class spell_gen_proc_on_self : public AuraScript
     void Register() override
     {
         DoCheckProc += AuraCheckProcFn(spell_gen_proc_on_self::CheckProc);
-    }
-};
-
-// 70803 - Item - Rogue T10 4P Bonus
-class spell_gen_proc_not_self : public AuraScript
-{
-    PrepareAuraScript(spell_gen_proc_not_self);
-
-    bool CheckProc(ProcEventInfo& eventInfo)
-    {
-        return eventInfo.GetActor() != eventInfo.GetActionTarget();
-    }
-
-    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
-    {
-        PreventDefaultAction();
-        if (Unit* caster = GetCaster())
-            if (Unit* target = eventInfo.GetActionTarget())
-            {
-                ObjectGuid targetGUID = target->GetGUID();
-                uint32 spellID = aurEff->GetSpellInfo()->Effects[aurEff->GetEffIndex()].TriggerSpell;
-                caster->m_Events.AddEventAtOffset([caster, targetGUID, spellID]()
-                {
-                    if (Unit *target = ObjectAccessor::GetUnit(*caster, targetGUID))
-                        caster->CastSpell(target, spellID, true);
-                }, 100ms);
-            }
-    }
-
-    void Register() override
-    {
-        DoCheckProc += AuraCheckProcFn(spell_gen_proc_not_self::CheckProc);
-        OnEffectProc += AuraEffectProcFn(spell_gen_proc_not_self::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
     }
 };
 
@@ -1077,10 +1062,17 @@ class spell_gen_random_target32 : public SpellScript
 
     void ModDest(SpellDestination& dest)
     {
-        float dist = GetSpellInfo()->Effects[EFFECT_0].CalcRadius(GetCaster());
+        // can be cast by a unit (21809) or by the Warpwood Pod trap gameobjects (22803/22821)
+        WorldObject* caster = GetCaster();
+        if (!caster)
+            caster = GetGObjCaster();
+        if (!caster)
+            return;
+
+        float dist = GetSpellInfo()->Effects[EFFECT_0].CalcRadius(caster);
         float angle = frand(0.0f, 2 * M_PI);
 
-        Position pos = GetCaster()->GetNearPosition(dist, angle);
+        Position pos = caster->GetNearPosition(dist, angle);
         dest.Relocate(pos);
     }
 
@@ -1737,29 +1729,24 @@ class spell_gen_obsidian_armor : public AuraScript
     }
 };
 
-enum ParachuteSpells
-{
-    SPELL_PARACHUTE         = 45472,
-    SPELL_PARACHUTE_BUFF    = 44795,
-};
-
-// 45472 - Parachute
+// 45472, 61242 - Parachute
 class spell_gen_parachute : public AuraScript
 {
     PrepareAuraScript(spell_gen_parachute);
 
-    bool Validate(SpellInfo const* /*spellInfo*/) override
+    bool Validate(SpellInfo const* spellInfo) override
     {
-        return ValidateSpellInfo({ SPELL_PARACHUTE, SPELL_PARACHUTE_BUFF });
+        return ValidateSpellInfo({ static_cast<uint32>(spellInfo->Effects[EFFECT_0].CalcValue()) });
     }
 
-    void HandleEffectPeriodic(AuraEffect const* /*aurEff*/)
+    void HandleEffectPeriodic(AuraEffect const* aurEff)
     {
         if (Player* target = GetTarget()->ToPlayer())
             if (target->IsFalling())
             {
-                target->RemoveAurasDueToSpell(SPELL_PARACHUTE);
-                target->CastSpell(target, SPELL_PARACHUTE_BUFF, true);
+                uint32 const parachuteSpellId = aurEff->GetAmount();
+                Remove();
+                target->CastSpell(target, parachuteSpellId, true);
             }
     }
 
@@ -2071,7 +2058,7 @@ class spell_pvp_trinket_wotf_shared_cd : public SpellScript
         Player* player = GetCaster()->ToPlayer();
         // This is only needed because spells cast from spell_linked_spell are triggered by default
         // Spell::SendSpellCooldown() skips all spells with TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD
-        player->AddSpellAndCategoryCooldowns(GetSpellInfo(), GetCastItem() ? GetCastItem()->GetEntry() : 0, GetSpell());
+        player->GetSpellHistory()->StartCooldown(GetSpellInfo(), GetCastItem() ? GetCastItem()->GetEntry() : 0, GetSpell());
 
         if (player->GetTeamId(true) == TEAM_HORDE)
         {
@@ -2192,8 +2179,8 @@ class spell_gen_divine_storm_cd_reset : public SpellScript
     void HandleScript(SpellEffIndex /*effIndex*/)
     {
         Player* caster = GetCaster()->ToPlayer();
-        if (caster->HasSpellCooldown(SPELL_DIVINE_STORM))
-            caster->RemoveSpellCooldown(SPELL_DIVINE_STORM, true);
+        if (caster->GetSpellHistory()->HasCooldown(SPELL_DIVINE_STORM))
+            caster->GetSpellHistory()->ResetCooldown(SPELL_DIVINE_STORM, true);
     }
 
     void Register() override
@@ -2234,8 +2221,6 @@ class spell_gen_profession_research : public SpellScript
         // learn random explicit discovery recipe (if any)
         if (uint32 discoveredSpellId = GetExplicitDiscoverySpell(spellId, caster))
             caster->learnSpell(discoveredSpellId);
-
-        caster->UpdateCraftSkill(spellId);
     }
 
     void Register() override
@@ -2441,8 +2426,10 @@ class spell_gen_seaforium_blast : public SpellScript
 
     bool Load() override
     {
-        // OriginalCaster is always available in Spell::prepare
-        return GetOriginalCaster()->IsPlayer();
+        // cast by the player-summoned charge gameobject - check the owner guid without
+        // resolving it, the owner may be gone by the time the fuse runs out
+        GameObject* go = GetGObjCaster();
+        return go && go->GetOwnerGUID().IsPlayer();
     }
 
     void AchievementCredit(SpellEffIndex /*effIndex*/)
@@ -5527,31 +5514,49 @@ class spell_pet_intellect_spirit_resilience_scaling : public AuraScript
     }
 };
 
+enum HeroicPresence
+{
+    SPELL_HEROIC_PRESENCE        = 6562,
+    SPELL_HEROIC_PRESENCE_CASTER = 28878
+};
+
 // 67561 - Serverside - Pet Scaling - Master Spell 06 - Spell Hit, Expertise, Spell Penetration
 class spell_pet_spellhit_expertise_spellpen_scaling : public AuraScript
 {
     PrepareAuraScript(spell_pet_spellhit_expertise_spellpen_scaling)
 
-    int32 CalculatePercent(float hitChance, float cap, float maxChance)
+    int32 CalculatePercent(Player const* owner, float maxChance, float excludedMeleeHit = 0.0f)
     {
-        return (hitChance / cap) * maxChance;
+        if (owner->getPowerType() == POWER_MANA)
+            return (owner->m_modSpellHitChance / 17.0f) * maxChance;
+
+        return ((owner->m_modMeleeHitChance - excludedMeleeHit) / 8.0f) * maxChance;
+    }
+
+    Player* GetScalingOwner() const
+    {
+        Unit* caster = GetCaster();
+        return caster ? caster->GetSpellModOwner() : nullptr;
     }
 
     void CalculateSpellHitAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
     {
-        if (Player* modOwner = GetUnitOwner()->GetSpellModOwner())
-            amount = CalculatePercent(modOwner->m_modMeleeHitChance, 8.0f, 17.0f);
+        if (Player* modOwner = GetScalingOwner())
+            amount = CalculatePercent(modOwner, 17.0f);
     }
 
     void CalculateExpertiseAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
     {
-        if (Player* modOwner = GetUnitOwner()->GetSpellModOwner())
-            amount = CalculatePercent(modOwner->m_modMeleeHitChance, 8.0f, 26.0f);
+        if (Player* modOwner = GetScalingOwner())
+        {
+            int32 heroicPresence = modOwner->GetTotalAuraModifier(SPELL_AURA_MOD_HIT_CHANCE, [](AuraEffect const* aurEff) { return aurEff->GetId() == SPELL_HEROIC_PRESENCE || aurEff->GetId() == SPELL_HEROIC_PRESENCE_CASTER; });
+            amount = CalculatePercent(modOwner, 26.0f, heroicPresence);
+        }
     }
 
     void CalculateSpellPenAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
     {
-        if (Player* modOwner = GetUnitOwner()->GetSpellModOwner())
+        if (Player* modOwner = GetScalingOwner())
             amount = modOwner->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_TARGET_RESISTANCE, SPELL_SCHOOL_MASK_SPELL);
     }
 
@@ -5645,7 +5650,7 @@ class spell_gen_cooldown_all : public SpellScript
     void HandleScript(SpellEffIndex /*effIndex*/)
     {
         if (Player* player = GetHitPlayer())
-            player->RemoveAllSpellCooldown();
+            player->GetSpellHistory()->ResetAllCooldowns();
     }
 
     void Register() override
@@ -5888,6 +5893,11 @@ class spell_gen_vampiric_touch : public AuraScript
     }
 };
 
+enum PetrifiedBarkSpells
+{
+    SPELL_PETRIFIED_BARK_DAMAGE = 62379
+};
+
 // 62337, 62933 - Petrified Bark (Freya)
 class spell_gen_petrified_bark : public AuraScript
 {
@@ -5895,10 +5905,10 @@ class spell_gen_petrified_bark : public AuraScript
 
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return ValidateSpellInfo({ 62379 });
+        return ValidateSpellInfo({ SPELL_PETRIFIED_BARK_DAMAGE });
     }
 
-    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& eventInfo)
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
     {
         PreventDefaultAction();
         DamageInfo* damageInfo = eventInfo.GetDamageInfo();
@@ -5910,7 +5920,7 @@ class spell_gen_petrified_bark : public AuraScript
             return;
 
         int32 damage = damageInfo->GetDamage();
-        victim->CastCustomSpell(GetTarget(), 62379, &damage, nullptr, nullptr, true);
+        victim->CastCustomSpell(victim, SPELL_PETRIFIED_BARK_DAMAGE, &damage, nullptr, nullptr, true, nullptr, aurEff, GetTarget()->GetGUID());
     }
 
     void Register() override
@@ -6205,6 +6215,27 @@ class spell_gen_submerge_visual : public AuraScript
     }
 };
 
+// 59556 - Daze Immunity Cancel
+class spell_gen_cancel_aura : public SpellScript
+{
+    PrepareSpellScript(spell_gen_cancel_aura);
+
+    bool Validate(SpellInfo const* spellInfo) override
+    {
+        return ValidateSpellInfo({ uint32(spellInfo->Effects[EFFECT_0].CalcValue()) });
+    }
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        GetHitUnit()->RemoveAurasDueToSpell(uint32(GetEffectValue()));
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gen_cancel_aura::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 void AddSC_generic_spell_scripts()
 {
     RegisterSpellScript(spell_silithyst);
@@ -6240,7 +6271,6 @@ void AddSC_generic_spell_scripts()
     RegisterSpellScript(spell_gen_proc_from_direct_damage);
     RegisterSpellScript(spell_gen_no_offhand_proc);
     RegisterSpellScript(spell_gen_proc_on_self);
-    RegisterSpellScript(spell_gen_proc_not_self);
     RegisterSpellScript(spell_gen_baby_murloc_passive);
     RegisterSpellScript(spell_gen_baby_murloc);
     RegisterSpellAndAuraScriptPair(spell_gen_fixate, spell_gen_fixate_aura);
@@ -6395,4 +6425,5 @@ void AddSC_generic_spell_scripts()
     RegisterSpellScript(spell_gen_black_bow_of_the_betrayer);
     RegisterSpellScript(spell_gen_filter_party_level_80);
     RegisterSpellScript(spell_gen_submerge_visual);
+    RegisterSpellScript(spell_gen_cancel_aura);
 }

@@ -185,9 +185,9 @@ public:
             instance->SaveToDB();
         }
 
-        void JustEngagedWith(Unit* /*who*/) override
+        void JustEngagedWith(Unit* who) override
         {
-            _JustEngagedWith();
+            _JustEngagedWith(who);
             events.ScheduleEvent(EVENT_OVERPOWER, 1s);
             events.ScheduleEvent(EVENT_MORTAL_STRIKE, 14s, 28s);
             events.ScheduleEvent(EVENT_WHIRLWIND, 24s, 30s);
@@ -254,7 +254,7 @@ public:
         {
             if (type == ACTION_CHARGE)
             {
-                if (_chargeTarget.first == guid && _chargeTarget.second > 0.f)
+                if (_chargeTarget.first == guid && _chargeTarget.second)
                 {
                     if (Unit* target = ObjectAccessor::GetUnit(*me, _chargeTarget.first))
                     {
@@ -282,16 +282,32 @@ public:
             }
         }
 
-        void CalculateThreat(Unit* hatedUnit, float& threat, SpellInfo const* threatSpell) override
+        void SpellHitTarget(Unit* target, SpellInfo const* spellInfo) override
         {
-            if (_chargeTarget.first == hatedUnit->GetGUID())
-            {
-                // Do not count DOTs/HOTs
-                if (!(threatSpell && (threatSpell->HasAura(SPELL_AURA_DAMAGE_SHIELD) || threatSpell->HasAttribute(SPELL_ATTR0_CU_NO_INITIAL_THREAT))))
-                {
-                    _chargeTarget.second += threat;
-                }
-            }
+            // Retail counts only what lands once the gaze has landed, not during its cast
+            if (spellInfo->Id == SPELL_WATCH)
+                _chargeTarget = std::make_pair(target->GetGUID(), false);
+        }
+
+        void SpellHit(Unit* caster, SpellInfo const* /*spellInfo*/) override
+        {
+            // Any spell of the watched player that hits him, a tick that casts a new spell included
+            if (caster && caster->GetGUID() == _chargeTarget.first)
+                _chargeTarget.second = true;
+        }
+
+        void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType damagetype,
+            SpellSchoolMask damageSchoolMask) override
+        {
+            BossAI::DamageTaken(attacker, damage, damagetype, damageSchoolMask);
+
+            if (!attacker || !damage || attacker->GetGUID() != _chargeTarget.first)
+                return;
+
+            // Melee swings and a channel aimed at him; DoT ticks and SPELL_AURA_DAMAGE_SHIELD damage are not actions
+            bool channelTick = damagetype == DOT && attacker->GetGuidValue(UNIT_FIELD_CHANNEL_OBJECT) == me->GetGUID();
+            if (damagetype == DIRECT_DAMAGE || channelTick)
+                _chargeTarget.second = true;
         }
 
         void DamageDealt(Unit* doneTo, uint32& damage, DamageEffectType /*damagetype*/, SpellSchoolMask /*damageSchoolMask*/) override
@@ -335,23 +351,18 @@ public:
                 return;
 
             //Make sure our attack is ready and we aren't currently casting before checking distance
+            bool mainHandSwung = false;
+
             if (me->isAttackReady())
             {
-                // xinef: prevent base and off attack in same time, delay attack at 0.2 sec
-                if (me->haveOffhandWeapon())
-                    if (me->getAttackTimer(OFF_ATTACK) < ATTACK_DISPLAY_DELAY)
-                        me->setAttackTimer(OFF_ATTACK, ATTACK_DISPLAY_DELAY);
-
                 me->AttackerStateUpdate(victim, BASE_ATTACK, false, ignoreCasting);
                 me->resetAttackTimer();
+
+                mainHandSwung = true;
             }
 
-            if (me->haveOffhandWeapon() && me->isAttackReady(OFF_ATTACK))
+            if (me->haveOffhandWeapon() && me->isAttackReady(OFF_ATTACK) && !mainHandSwung)
             {
-                // xinef: delay main hand attack if both will hit at the same time (players code)
-                if (me->getAttackTimer(BASE_ATTACK) < ATTACK_DISPLAY_DELAY)
-                    me->setAttackTimer(BASE_ATTACK, ATTACK_DISPLAY_DELAY);
-
                 me->AttackerStateUpdate(victim, OFF_ATTACK, false, ignoreCasting);
                 me->resetAttackTimer(OFF_ATTACK);
             }
@@ -438,9 +449,9 @@ public:
                     case EVENT_WATCH_PLAYER:
                         if (Unit* player = SelectTarget(SelectTargetMethod::Random, 0, 100, true))
                         {
+                            _chargeTarget = std::make_pair(ObjectGuid::Empty, false);
                             DoCast(player, SPELL_WATCH);
                             Talk(SAY_WATCH, player);
-                            _chargeTarget = std::make_pair(player->GetGUID(), 0.f);
                         }
                         events.ScheduleEvent(EVENT_WATCH_PLAYER, 12s, 24s);
                         break;
@@ -502,7 +513,7 @@ public:
         uint8 killCount;
         ObjectGuid reviveGUID;
         bool _useExecute;
-        std::pair<ObjectGuid, float> _chargeTarget;
+        std::pair<ObjectGuid, bool> _chargeTarget;
     };
 
     CreatureAI* GetAI(Creature* creature) const override

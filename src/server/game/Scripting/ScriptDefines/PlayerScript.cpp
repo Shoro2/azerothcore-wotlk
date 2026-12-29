@@ -19,6 +19,7 @@
 #include "ScriptMgr.h"
 #include "ScriptMgrMacros.h"
 #include "World.h"
+#include "WorldConfig.h"
 
 #include <algorithm>
 
@@ -190,6 +191,11 @@ void ScriptMgr::OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType 
 void ScriptMgr::OnPlayerBeforeSendChatMessage(Player* player, uint32& type, uint32& lang, std::string& msg)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_SEND_CHAT_MESSAGE, script->OnPlayerBeforeSendChatMessage(player, type, lang, msg));
+}
+
+bool ScriptMgr::OnPlayerCanSpeakUnlearnedLanguage(Player* player, uint32 type, uint32 lang)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_SPEAK_UNLEARNED_LANGUAGE, script->OnPlayerCanSpeakUnlearnedLanguage(player, type, lang));
 }
 
 void ScriptMgr::OnPlayerEmote(Player* player, uint32 emote)
@@ -560,6 +566,11 @@ bool ScriptMgr::OnPlayerCanSendMail(Player* player, ObjectGuid receiverGuid, Obj
 bool ScriptMgr::OnPlayerCanSendErrorAlreadyLooted(Player* player)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_SEND_ERROR_ALREADY_LOOTED, !script->OnPlayerCanSendErrorAlreadyLooted(player));
+}
+
+bool ScriptMgr::OnPlayerCanRollNeed(Player const* player, ItemTemplate const* proto, LootItem const& item, WorldObject const* source)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_ROLL_NEED, !script->OnPlayerCanRollNeed(player, proto, item, source));
 }
 
 void ScriptMgr::OnPlayerAfterCreatureLoot(Player* player)
@@ -1069,6 +1080,12 @@ void ScriptMgr::OnPlayerAfterTrainSpell(Player* player, Creature* trainer, uint3
 bool ScriptMgr::OnPlayerRefreshQuestGiver(Player* player, Object* questGiver, Quest const* quest)
 {
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_REFRESH_QUEST_GIVER, script->OnPlayerRefreshQuestGiver(player, questGiver, quest));
+}
+
+void ScriptMgr::OnPlayerGetQuestMinLevel(Player const* player, Quest const* quest, uint32& minLevel)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GET_QUEST_MIN_LEVEL,
+        script->OnPlayerGetQuestMinLevel(player, quest, minLevel));
 }
 
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)

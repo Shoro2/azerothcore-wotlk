@@ -55,6 +55,8 @@ public:
     void KickAll();
     void KickAllLess(AccountTypes sec);
     void AddSession(WorldSession* session);
+    void AddSessionForTest(WorldSession* session);
+    void RemoveSessionForTest(uint32 accountId);
 
     void AddQueuedPlayer(WorldSession* session);
     bool RemoveQueuedPlayer(WorldSession* session);
@@ -112,7 +114,7 @@ private:
     uint32 _maxQueuedSessionCount;
     uint32 _playerCount;
     uint32 _maxPlayerCount;
-    uint32 _accountsPlayHistoryPruneTimer;
+    uint32 _stalePruneTimer;
 };
 
 #define sWorldSessionMgr WorldSessionMgr::Instance()

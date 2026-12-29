@@ -20,32 +20,48 @@
 #include "CellImpl.h"
 #include "Channel.h"
 #include "ChannelMgr.h"
+#include "DBCStores.h"
 #include "Formulas.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
-#include "Group.h"
-#include "Guild.h"
-#include "InstanceScript.h"
-#include "Language.h"
-#include "OutdoorPvPMgr.h"
-#include "Pet.h"
-#include "Player.h"
-#include "ScriptMgr.h"
-#include "SkillDiscovery.h"
-#include "SpellAuraEffects.h"
-#include "SpellMgr.h"
-#include "UpdateFieldFlags.h"
-#include "Vehicle.h"
-#include "Weather.h"
-#include "WeatherMgr.h"
-#include "WorldState.h"
-#include "WorldStatePackets.h"
-
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
 //  however, for some reasons removing it would cause a damn linking issue
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include "Group.h"
+#include "Guild.h"
+#include "InstanceScript.h"
+#include "Language.h"
+#include "Mail.h"
+#include "MoveSpline.h"
+#include "ObjectMgr.h"
+#include "OutdoorPvPMgr.h"
+#include "Pet.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "SkillDiscovery.h"
+#include "SocialMgr.h"
+#include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellHistory.h"
+#include "SpellMgr.h"
+#include "UpdateData.h"
+#include "UpdateFieldFlags.h"
+#include "Vehicle.h"
+#include "Weather.h"
+#include "WeatherMgr.h"
+#include "WorldConfig.h"
+#include "WorldPacket.h"
+#include "WorldState.h"
+#include "WorldStatePackets.h"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 // Zone Interval should be 1 second
 constexpr auto ZONE_UPDATE_INTERVAL = 1000;
@@ -69,6 +85,9 @@ void Player::Update(uint32 p_time)
 
     // Update cinematic camera (if needed)
     _cinematicMgr.UpdateCinematic(p_time);
+
+    if (RangedTimerRestartPending)
+        RestartRangedTimer();
 
     // used to implement delayed far teleports
     SetMustDelayTeleport(true);
@@ -142,8 +161,15 @@ void Player::Update(uint32 p_time)
             if (q_status.Timer <= p_time)
             {
                 uint32 quest_id = *iter;
-                ++iter; // current iter will be removed in FailQuest
+                ++iter; // current iter will be removed below or in FailQuest
+                q_status.Timer = 0;
                 FailQuest(quest_id);
+                if (m_timedquests.erase(quest_id))
+                {
+                    m_QuestStatusSave[quest_id] = true;
+                    if (uint16 log_slot = FindQuestSlot(quest_id); log_slot < MAX_QUEST_LOG_SIZE)
+                        SetQuestSlotTimer(log_slot, 0);
+                }
             }
             else
             {
@@ -167,6 +193,10 @@ void Player::Update(uint32 p_time)
             // orientation can be stale; never fail swing range or facing against the vehicle
             // carrying them (e.g. Yogg-Saron's Constrictor Tentacle grab).
             bool const victimIsVehicleBase = GetVehicleBase() == victim;
+            // A unit riding this player sits on their back (Gormok's Snobold Vassals), so it is never in front of them
+            bool const victimRidesMe = victim->GetVehicleBase() == this;
+
+            bool mainHandSwung = false;
 
             if (isAttackReady(BASE_ATTACK))
             {
@@ -180,7 +210,7 @@ void Player::Update(uint32 p_time)
                     }
                 }
                 // 120 degrees of radiant range, if player is not in boundary radius
-                else if (!victimIsVehicleBase && !IsWithinBoundaryRadius(victim) && !HasInArc(2 * float(M_PI) / 3, victim))
+                else if (victimRidesMe || (!victimIsVehicleBase && !IsWithinBoundaryRadius(victim) && !HasInArc(2 * float(M_PI) / 3, victim)))
                 {
                     setAttackTimer(BASE_ATTACK, 100);
                     if (m_swingErrorMsg != 2) // send single time (client auto repeat)
@@ -193,34 +223,26 @@ void Player::Update(uint32 p_time)
                 {
                     m_swingErrorMsg = 0; // reset swing error state
 
-                    // prevent base and off attack in same time, delay attack at
-                    // 0.2 sec
-                    if (HasOffhandWeaponForAttack())
-                        if (getAttackTimer(OFF_ATTACK) < ATTACK_DISPLAY_DELAY)
-                            setAttackTimer(OFF_ATTACK, ATTACK_DISPLAY_DELAY);
-
                     // do attack
                     AttackerStateUpdate(victim, BASE_ATTACK);
                     resetAttackTimer(BASE_ATTACK);
 
                     // Blizzlike: Reset ranged swing timer when performing melee attack
                     resetAttackTimer(RANGED_ATTACK);
+
+                    mainHandSwung = true;
                 }
             }
 
-            if (HasOffhandWeaponForAttack() && isAttackReady(OFF_ATTACK))
+            // The client draws one swing animation per frame, so let the main hand swing alone
+            if (HasOffhandWeaponForAttack() && isAttackReady(OFF_ATTACK) && !mainHandSwung)
             {
                 if (!victimIsVehicleBase && !IsWithinMeleeRange(victim))
                     setAttackTimer(OFF_ATTACK, 100);
-                else if (!victimIsVehicleBase && !IsWithinBoundaryRadius(victim) && !HasInArc(2 * float(M_PI) / 3, victim))
-                    setAttackTimer(BASE_ATTACK, 100);
+                else if (victimRidesMe || (!victimIsVehicleBase && !IsWithinBoundaryRadius(victim) && !HasInArc(2 * float(M_PI) / 3, victim)))
+                    setAttackTimer(OFF_ATTACK, 100);
                 else
                 {
-                    // prevent base and off attack in same time, delay attack at
-                    // 0.2 sec
-                    if (getAttackTimer(BASE_ATTACK) < ATTACK_DISPLAY_DELAY)
-                        setAttackTimer(BASE_ATTACK, ATTACK_DISPLAY_DELAY);
-
                     // do attack
                     AttackerStateUpdate(victim, OFF_ATTACK);
                     resetAttackTimer(OFF_ATTACK);
@@ -251,8 +273,9 @@ void Player::Update(uint32 p_time)
                 _restTime = currTime;
 
                 float bubble = 0.125f * sWorld->getRate(RATE_REST_INGAME);
+                // Client automatically doubles the value sent so we have to divide it by 2
                 float extraPerSec =
-                    ((float) GetUInt32Value(PLAYER_NEXT_LEVEL_XP) / 72000.0f) *
+                    ((float) GetUInt32Value(PLAYER_NEXT_LEVEL_XP) / 144000.0f) *
                     bubble;
 
                 // speed collect rest bonus (section/in hour)
@@ -361,9 +384,9 @@ void Player::Update(uint32 p_time)
             _pendingBindTimer -= p_time;
     }
 
-    // not auto-free ghost from body in instances
+    // not auto-free ghost from body in instances or while controlling a Raise Ally ghoul
     if (m_deathTimer > 0 && !GetMap()->Instanceable() &&
-        !HasPreventResurectionAura())
+        !HasPreventResurectionAura() && !IsGhouled())
     {
         if (p_time >= m_deathTimer)
         {
@@ -418,8 +441,11 @@ void Player::Update(uint32 p_time)
     if (HasDelayedTeleport() /* && IsAlive()*/)
     {
         SetHasDelayedTeleport(false);
-        TeleportTo(teleportStore_dest, teleportStore_options);
+        SetSemaphoreTeleportFar(0);
+        TeleportTo(teleportStore_dest, teleportStore_options, nullptr, _teleportDestInstanceId);
     }
+
+    UpdateNearTeleportTimeout();
 
     if (!IsBeingTeleported() && bRequestForcedVisibilityUpdate)
     {
@@ -428,6 +454,25 @@ void Player::Update(uint32 p_time)
         m_delayed_unit_relocation_timer = 0;
         RemoveFromNotify(NOTIFY_VISIBILITY_CHANGED);
     }
+
+    // A teleport above can leave the world: the update then waits for the next map
+    if (_worldObjectUpdatePending && IsInWorld())
+    {
+        _worldObjectUpdatePending = false;
+        UpdateForQuestWorldObjects();
+    }
+
+    // On a flight path, local channels only change once the player has stayed in the same zone for 3 seconds
+    if (_suppressZoneChannelChangesTimer > 0)
+    {
+        _suppressZoneChannelChangesTimer -= p_time;
+        if (_suppressZoneChannelChangesTimer <= 0)
+        {
+            _suppressZoneChannelChangesTimer = 0;
+            UpdateLocalChannels(GetZoneId());
+        }
+    }
+
     sScriptMgr->OnPlayerAfterUpdate(this, p_time);
 }
 
@@ -448,6 +493,9 @@ void Player::UpdateNextMailTimeAndUnreads()
 
     for (Mail const* mail : GetMails())
     {
+        if (mail->state == MAIL_STATE_DELETED)
+            continue;
+
         if (mail->deliver_time > cTime)
         {
             if (!m_nextMailDelivereTime || m_nextMailDelivereTime > mail->deliver_time)
@@ -497,112 +545,159 @@ void Player::UpdateLFGChannel()
     }
     else
     {
+        SetBuiltInChannelJoined(cce->ChannelID, false);
         if (cLFG != cUsed)
             return;
 
-        cLFG->LeaveChannel(this, true);
+        cLFG->LeaveChannel(this, true, true);
     }
 }
 
 void Player::UpdateLocalChannels(uint32 newZone)
 {
-    // pussywizard: mutex needed (tc changed opcode to THREAD UNSAFE)
-    static std::mutex           channelsLock;
-    std::lock_guard<std::mutex> guard(channelsLock);
-
     if (GetSession()->PlayerLoading() && !IsBeingTeleportedFar())
-        return; // The client handles it automatically after loading, but not
-                // after teleporting
+        return; // The client handles it automatically after loading, but not after teleporting
 
     AreaTableEntry const* current_zone = sAreaTableStore.LookupEntry(newZone);
     if (!current_zone)
+        return;
+
+    // Only built-in channels the player is currently in or has marked as joined can change on a zone transition.
+    uint32 candidateMask = _builtInChannelMask;
+    std::array<Channel*, 32> usedById{};
+    std::vector<std::pair<uint32, Channel*>> highUsedChannels;
+
+    for (Channel* ch : m_channels)
+    {
+        if (!ch)
+            continue;
+
+        uint32 const channelId = ch->GetChannelId();
+        if (!channelId)
+            continue;
+
+        if (channelId <= 32)
+        {
+            uint32 const index = channelId - 1;
+            candidateMask |= (1u << index);
+            if (!usedById[index])
+                usedById[index] = ch;
+        }
+        else
+        {
+            bool seen = false;
+            for (auto const& [id, existing] : highUsedChannels)
+            {
+                if (id == channelId)
+                {
+                    seen = true;
+                    break;
+                }
+            }
+
+            if (!seen)
+                highUsedChannels.emplace_back(channelId, ch);
+        }
+    }
+
+    if (!candidateMask && highUsedChannels.empty())
         return;
 
     ChannelMgr* cMgr = ChannelMgr::forTeam(GetTeamId());
     if (!cMgr)
         return;
 
-    std::string current_zone_name =
-        current_zone->area_name[GetSession()->GetSessionDbcLocale()];
-
-    for (uint32 i = 0; i < sChatChannelsStore.GetNumRows(); ++i)
+    if (highUsedChannels.size() > 1)
     {
-        if (ChatChannelsEntry const* channel =
-                sChatChannelsStore.LookupEntry(i))
-        {
-            Channel* usedChannel = nullptr;
-
-            for (Channel* channel : m_channels)
+        std::sort(highUsedChannels.begin(), highUsedChannels.end(),
+            [](auto const& lhs, auto const& rhs)
             {
-                if (channel && channel->GetChannelId() == i)
-                {
-                    usedChannel = channel;
-                    break;
-                }
-            }
-
-            Channel* removeChannel = nullptr;
-            Channel* joinChannel   = nullptr;
-            bool     sendRemove    = true;
-
-            if (CanJoinConstantChannelInZone(channel, current_zone))
-            {
-                if (!(channel->flags & CHANNEL_DBC_FLAG_GLOBAL))
-                {
-                    if (channel->flags & CHANNEL_DBC_FLAG_CITY_ONLY &&
-                        usedChannel)
-                        continue; // Already on the channel, as city channel
-                                  // names are not changing
-
-                    char        new_channel_name_buf[100];
-                    std::string currentNameExt;
-
-                    if (channel->flags & CHANNEL_DBC_FLAG_CITY_ONLY)
-                        currentNameExt = sObjectMgr->GetAcoreStringForDBCLocale(LANG_CHANNEL_CITY);
-                    else
-                        currentNameExt = current_zone_name;
-
-                    snprintf(new_channel_name_buf, 100,
-                             channel->pattern[m_session->GetSessionDbcLocale()],
-                             currentNameExt.c_str());
-
-                    joinChannel = cMgr->GetJoinChannel(new_channel_name_buf,
-                                                       channel->ChannelID);
-                    if (usedChannel)
-                    {
-                        if (joinChannel != usedChannel)
-                        {
-                            removeChannel = usedChannel;
-                            sendRemove    = false; // Do not send leave channel, it
-                                                   // already replaced at client
-                        }
-                        else
-                            joinChannel = nullptr;
-                    }
-                }
-                else
-                    joinChannel = cMgr->GetJoinChannel(
-                        channel->pattern[m_session->GetSessionDbcLocale()],
-                        channel->ChannelID);
-            }
-            else
-                removeChannel = usedChannel;
-
-            if (joinChannel)
-                joinChannel->JoinChannel(
-                    this, ""); // Changed Channel: ... or Joined Channel: ...
-
-            if (removeChannel)
-            {
-                removeChannel->LeaveChannel(this,
-                                            sendRemove); // Leave old channel
-                std::string name =
-                    removeChannel
-                        ->GetName();        // Store name, (*i)erase in LeftChannel
-                LeftChannel(removeChannel); // Remove from player's channel list
-            }
-        }
+                return lhs.first < rhs.first;
+            });
     }
+
+    // pussywizard: mutex needed (tc changed opcode to THREAD UNSAFE)
+    static std::mutex channelsLock;
+    std::lock_guard<std::mutex> guard(channelsLock);
+
+    LocaleConstant const locale = GetSession()->GetSessionDbcLocale();
+    char const* currentZoneName = current_zone->area_name[locale] ? current_zone->area_name[locale] : "";
+
+    auto processChannel = [&](uint32 channelId, Channel* usedChannel)
+    {
+        ChatChannelsEntry const* channel = sChatChannelsStore.LookupEntry(channelId);
+        if (!channel)
+            return;
+
+        Channel* removeChannel = nullptr;
+        Channel* joinChannel   = nullptr;
+        bool     sendRemove    = true;
+        bool     suspendRemove = false;
+
+        if ((channel->flags & CHANNEL_DBC_FLAG_LFG) &&
+            sWorld->getBoolConfig(CONFIG_RESTRICTED_LFG_CHANNEL) && !IsUsingLfg())
+        {
+            removeChannel = usedChannel;
+            suspendRemove = true;
+        }
+        else if (CanJoinConstantChannelInZone(channel, current_zone))
+        {
+            if (!(channel->flags & CHANNEL_DBC_FLAG_GLOBAL))
+            {
+                if ((channel->flags & CHANNEL_DBC_FLAG_CITY_ONLY) && usedChannel)
+                    return; // Already on the channel, as city channel names are not changing
+
+                char newChannelNameBuf[128];
+                std::string cityNameExt;
+                char const* currentNameExt = currentZoneName;
+                if (channel->flags & CHANNEL_DBC_FLAG_CITY_ONLY)
+                {
+                    cityNameExt = sObjectMgr->GetAcoreStringForDBCLocale(LANG_CHANNEL_CITY);
+                    currentNameExt = cityNameExt.c_str();
+                }
+
+                snprintf(newChannelNameBuf, sizeof(newChannelNameBuf),
+                    channel->pattern[locale], currentNameExt);
+
+                joinChannel = cMgr->GetJoinChannel(newChannelNameBuf, channel->ChannelID);
+                if (usedChannel)
+                {
+                    if (joinChannel != usedChannel)
+                    {
+                        removeChannel = usedChannel;
+                        sendRemove    = false; // Do not send leave channel, it already replaced at client
+                    }
+                    else
+                        joinChannel = nullptr;
+                }
+            }
+            else if (!usedChannel)
+                joinChannel = cMgr->GetJoinChannel(channel->pattern[locale], channel->ChannelID);
+        }
+        else
+        {
+            removeChannel = usedChannel;
+            suspendRemove = true;
+        }
+
+        if (joinChannel)
+            joinChannel->JoinChannel(this, ""); // Changed Channel: ... or Joined Channel: ...
+
+        if (removeChannel)
+        {
+            removeChannel->LeaveChannel(this, sendRemove, suspendRemove); // Leave old channel
+            LeftChannel(removeChannel); // Remove from player's channel list
+        }
+    };
+
+    for (uint32 mask = candidateMask; mask; mask &= mask - 1)
+    {
+        uint32 const index = static_cast<uint32>(std::countr_zero(mask));
+        processChannel(index + 1, usedById[index]);
+    }
+
+    for (auto const& [channelId, usedChannel] : highUsedChannels)
+        processChannel(channelId, usedChannel);
 }
 
 void Player::UpdateDefense()
@@ -767,15 +862,17 @@ bool Player::UpdateSkill(uint32 skill_id, uint32 step)
 
     if (value < max)
     {
+        uint16 currEffective = GetSkillValue(skill_id);
         uint32 new_value = value + step;
         if (new_value > max)
             new_value = max;
 
         SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, max));
+        UpdateEnchantingSkillValue();
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
-        UpdateSkillEnchantments(skill_id, value, new_value);
+        UpdateSkillEnchantments(skill_id, currEffective, GetSkillValue(skill_id));
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL,
                                   skill_id);
 
@@ -1010,11 +1107,14 @@ bool Player::UpdateSkillPro(uint16 SkillId, int32 Chance, uint32 step)
 
     if (Roll <= Chance)
     {
+        uint16 currEffective = GetSkillValue(SkillId);
         uint32 new_value = SkillValue + step;
         if (new_value > MaxValue)
             new_value = MaxValue;
 
         SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, MaxValue));
+        UpdateEnchantingSkillValue();
+        uint16 newEffective = GetSkillValue(SkillId);
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
@@ -1027,7 +1127,7 @@ bool Player::UpdateSkillPro(uint16 SkillId, int32 Chance, uint32 step)
                 break;
             }
         }
-        UpdateSkillEnchantments(SkillId, SkillValue, new_value);
+        UpdateSkillEnchantments(SkillId, currEffective, newEffective);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL,
                                   SkillId);
         LOG_DEBUG("entities.player.skills",
@@ -1043,7 +1143,7 @@ bool Player::UpdateSkillPro(uint16 SkillId, int32 Chance, uint32 step)
     return false;
 }
 
-void Player::UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, Item* item /*= nullptr*/)
+void Player::UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, ObjectGuid itemGuid /*= ObjectGuid::Empty*/)
 {
     if (IsInFeralForm())
         return; // always maximized SKILL_FERAL_COMBAT in fact
@@ -1057,9 +1157,22 @@ void Player::UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, Item* ite
     uint32 weapon_skill_gain = sWorld->getIntConfig(CONFIG_SKILL_GAIN_WEAPON);
 
     Item* tmpitem = GetWeaponForAttack(attType, true);
-    if (item && item != tmpitem && !item->IsBroken())
+
+    // The weapon used for the cast was recorded by GUID in Spell::CheckItems(), before the spell's damage,
+    // kill processing and script hooks ran. Any of those may have destroyed the item since, so it must be
+    // looked up again here rather than trusted through a pointer taken at cast time.
+    if (itemGuid && (!tmpitem || tmpitem->GetGUID() != itemGuid))
     {
-        tmpitem = item;
+        if (Item* item = GetItemByGuid(itemGuid))
+        {
+            if (!item->IsBroken())
+                tmpitem = item;
+        }
+        else
+            LOG_ERROR("entities.player",
+                "Player::UpdateWeaponSkill: weapon {} used for the cast is no longer in the inventory of player {} "
+                "(attack type {}); updating the skill of the currently equipped weapon instead",
+                itemGuid.ToString(), GetGUID().ToString(), uint32(attType));
     }
 
     if (!tmpitem && attType == BASE_ATTACK)
@@ -1087,7 +1200,8 @@ void Player::UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, Item* ite
     UpdateAllCritPercentages();
 }
 
-void Player::UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool defence, Item* item /*= nullptr*/)
+void Player::UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool defence,
+    ObjectGuid itemGuid /*= ObjectGuid::Empty*/)
 {
     uint8  playerLevel = GetLevel();
     uint16 currentSkillValue = defence ? GetBaseDefenseSkillValue() : GetBaseWeaponSkillValue(attType);
@@ -1136,7 +1250,7 @@ void Player::UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool def
         }
         else
         {
-            UpdateWeaponSkill(victim, attType, item);
+            UpdateWeaponSkill(victim, attType, itemGuid);
         }
     }
 }
@@ -1212,6 +1326,8 @@ void Player::UpdateSkillsToMaxSkillsForLevel()
             SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(max, max));
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
+
+            UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL, pskill);
         }
         if (pskill == SKILL_DEFENSE)
             UpdateDefenseBonusesMod();
@@ -1221,8 +1337,22 @@ void Player::UpdateSkillsToMaxSkillsForLevel()
 bool Player::UpdatePosition(float x, float y, float z, float orientation,
                             bool teleport)
 {
+    bool const relocated = teleport ||
+        std::fabs(GetPositionX() - x) > 0.001f ||
+        std::fabs(GetPositionY() - y) > 0.001f ||
+        std::fabs(GetPositionZ() - z) > 0.001f;
+    bool phaseChanged = GetLastPositionDataPhaseMask() != GetPhaseMask();
+
     if (!Unit::UpdatePosition(x, y, z, orientation, teleport))
         return false;
+
+    if (GetLastPositionDataPhaseMask() != GetPhaseMask())
+    {
+        phaseChanged = true;
+        UpdatePositionData();
+    }
+
+    bool const needZoneUpdate = m_needZoneUpdate;
 
     // Update player zone if needed
     if (m_needZoneUpdate)
@@ -1233,10 +1363,11 @@ bool Player::UpdatePosition(float x, float y, float z, float orientation,
         m_needZoneUpdate = false;
     }
 
-    if (GetGroup())
+    if (relocated && GetGroup())
         SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POSITION);
 
-    CheckAreaExploreAndOutdoor();
+    if (relocated || needZoneUpdate || phaseChanged || IsPositionDataUpdatePending() || _wasOutdoor != IsOutdoors())
+        CheckAreaExploreAndOutdoor();
 
     return true;
 }
@@ -1259,8 +1390,6 @@ void Player::UpdateHonorFields()
             SetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION,
                            GetUInt32Value(PLAYER_FIELD_TODAY_CONTRIBUTION));
 
-            // this is the first update today, reset today's contribution
-            SetUInt32Value(PLAYER_FIELD_TODAY_CONTRIBUTION, 0);
             SetUInt32Value(PLAYER_FIELD_KILLS, MAKE_PAIR32(0, kills_today));
         }
         else
@@ -1269,6 +1398,9 @@ void Player::UpdateHonorFields()
             SetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION, 0);
             SetUInt32Value(PLAYER_FIELD_KILLS, 0);
         }
+
+        // this is the first update today, reset today's contribution
+        SetUInt32Value(PLAYER_FIELD_TODAY_CONTRIBUTION, 0);
     }
 
     m_lastHonorUpdateTime = now;
@@ -1295,13 +1427,13 @@ void Player::UpdateArea(uint32 newArea)
     pvpInfo.IsInNoPvPArea = false;
     if (area && area->IsSanctuary())
     {
-        SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_SANCTUARY);
+        SetPvPStateFlag(UNIT_BYTE2_FLAG_SANCTUARY, true);
         pvpInfo.IsInNoPvPArea = true;
         if (!duel && GetCombatManager().HasPvPCombat())
             CombatStopWithPets();
     }
     else
-        RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_SANCTUARY);
+        SetPvPStateFlag(UNIT_BYTE2_FLAG_SANCTUARY, false);
 
     uint32 const areaRestFlag = (GetTeamId(true) == TEAM_ALLIANCE)
                                     ? AREA_FLAG_REST_ZONE_ALLIANCE
@@ -1310,6 +1442,55 @@ void Player::UpdateArea(uint32 newArea)
         SetRestFlag(REST_FLAG_IN_FACTION_AREA);
     else
         RemoveRestFlag(REST_FLAG_IN_FACTION_AREA);
+
+    if (UpdateHostileAreaState(area))
+        UpdatePvPFlagState();
+}
+
+bool Player::UpdateHostileAreaState(AreaTableEntry const* area)
+{
+    AreaTableEntry const* zone = sAreaTableStore.LookupEntry(m_zoneUpdateId);
+    if (!zone)
+        return false;
+
+    // in PvP, any not controlled zone (except zone->team == 6, default case)
+    // and any contested area; in PvE, only opposition team capital
+    switch (zone->team)
+    {
+        case AREATEAM_ALLY:
+            pvpInfo.IsInHostileArea =
+                GetTeamId(true) != TEAM_ALLIANCE &&
+                (sWorld->IsPvPRealm() || zone->flags & AREA_FLAG_CAPITAL);
+            break;
+        case AREATEAM_HORDE:
+            pvpInfo.IsInHostileArea =
+                GetTeamId(true) != TEAM_HORDE &&
+                (sWorld->IsPvPRealm() || zone->flags & AREA_FLAG_CAPITAL);
+            break;
+        case AREATEAM_NONE:
+            // overwrite for battlegrounds, maybe batter some zone flags but current
+            // known not 100% fit to this
+            pvpInfo.IsInHostileArea = sWorld->IsPvPRealm() || InBattleground() ||
+                                      zone->flags & AREA_FLAG_WINTERGRASP;
+            break;
+        default: // 6 in fact
+            pvpInfo.IsInHostileArea = false;
+            break;
+    }
+
+    if (sWorld->IsPvPRealm() && area && (area->flags & AREA_FLAG_CONTESTED_AREA))
+        pvpInfo.IsInHostileArea = true;
+
+    bool const wasHostile = pvpInfo.IsHostile;
+
+    // Treat players having a quest flagging for PvP as always in hostile area
+    pvpInfo.IsHostile = pvpInfo.IsInHostileArea || HasPvPForcingQuest();
+
+    // EndTimer isn't updated during a loading screen, so the timer has to start on arrival
+    if (wasHostile && !pvpInfo.IsHostile && pvpInfo.EndTimer != 0 && !HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
+        pvpInfo.EndTimer = GameTime::GetGameTime().count();
+
+    return wasHostile != pvpInfo.IsHostile;
 }
 
 void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
@@ -1317,6 +1498,7 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
     if (!newZone)
         return;
 
+    uint32 const oldZone = m_zoneUpdateId;
     if (m_zoneUpdateId != newZone || force)
     {
         sOutdoorPvPMgr->HandlePlayerLeaveZone(this, m_zoneUpdateId);
@@ -1349,6 +1531,9 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
     m_zoneUpdateId    = newZone;
     m_zoneUpdateTimer = ZONE_UPDATE_INTERVAL;
 
+    if (oldZone != uint32(-1) && oldZone != newZone)
+        sSocialMgr->SendFriendStatus(this, FRIEND_AREA_CHANGED, GetGUID(), true);
+
     // zone changed, so area changed as well, update it
     UpdateArea(newArea);
 
@@ -1364,38 +1549,12 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
 
     sScriptMgr->OnPlayerUpdateZone(this, newZone, newArea);
 
-    // in PvP, any not controlled zone (except zone->team == 6, default case)
-    // in PvE, only opposition team capital
-    switch (zone->team)
-    {
-    case AREATEAM_ALLY:
-        pvpInfo.IsInHostileArea =
-            GetTeamId(true) != TEAM_ALLIANCE &&
-            (sWorld->IsPvPRealm() || zone->flags & AREA_FLAG_CAPITAL);
-        break;
-    case AREATEAM_HORDE:
-        pvpInfo.IsInHostileArea =
-            GetTeamId(true) != TEAM_HORDE &&
-            (sWorld->IsPvPRealm() || zone->flags & AREA_FLAG_CAPITAL);
-        break;
-    case AREATEAM_NONE:
-        // overwrite for battlegrounds, maybe batter some zone flags but current
-        // known not 100% fit to this
-        pvpInfo.IsInHostileArea = sWorld->IsPvPRealm() || InBattleground() ||
-                                  zone->flags & AREA_FLAG_WINTERGRASP;
-        break;
-    default: // 6 in fact
-        pvpInfo.IsInHostileArea = false;
-        break;
-    }
-
-    // Treat players having a quest flagging for PvP as always in hostile area
-    pvpInfo.IsHostile = pvpInfo.IsInHostileArea || HasPvPForcingQuest();
-
     if (zone->flags & AREA_FLAG_CAPITAL) // Is in a capital city
     {
         if (!pvpInfo.IsHostile || zone->IsSanctuary())
             SetRestFlag(REST_FLAG_IN_CITY);
+        else
+            RemoveRestFlag(REST_FLAG_IN_CITY);
 
         pvpInfo.IsInNoPvPArea = true;
     }
@@ -1416,7 +1575,10 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
 
     // recent client version not send leave/join channel packets for built-in
     // local channels
-    UpdateLocalChannels(newZone);
+    if (IsInFlight())
+        _suppressZoneChannelChangesTimer = 3 * IN_MILLISECONDS;
+    else
+        UpdateLocalChannels(newZone);
 
     UpdateZoneDependentAuras(newZone);
 }
@@ -1505,7 +1667,11 @@ void Player::UpdateHomebindTime(uint32 time)
 void Player::UpdatePvPState()
 {
     UpdateFFAPvPState();
+    UpdatePvPFlagState();
+}
 
+void Player::UpdatePvPFlagState()
+{
     if (pvpInfo.IsHostile) // in hostile area
     {
         if (IsInFlight() || !m_taxi.empty()) // on taxi or taxi pending resume after login
@@ -1524,20 +1690,13 @@ void Player::UpdatePvPState()
 
 void Player::UpdateFFAPvPState(bool reset /*= true*/)
 {
-    /// @todo: should we always synchronize UNIT_FIELD_BYTES_2, 1 of controller
-    // and controlled? no, we shouldn't, those are checked for affecting player
-    // by client
     if (!pvpInfo.IsInNoPvPArea && !IsGameMaster() &&
         (pvpInfo.IsInFFAPvPArea || sWorld->IsFFAPvPRealm()))
     {
         if (!IsFFAPvP())
         {
             sScriptMgr->OnPlayerFfaPvpStateUpdate(this, true);
-            SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
-            for (ControlSet::iterator itr = m_Controlled.begin();
-                 itr != m_Controlled.end(); ++itr)
-                (*itr)->SetByteValue(UNIT_FIELD_BYTES_2, 1,
-                                     UNIT_BYTE2_FLAG_FFA_PVP);
+            SetPvPStateFlag(UNIT_BYTE2_FLAG_FFA_PVP, true);
         }
 
         if (pvpInfo.IsInFFAPvPArea)
@@ -1553,13 +1712,9 @@ void Player::UpdateFFAPvPState(bool reset /*= true*/)
             pvpInfo.FFAPvPEndTimer = time_t(0);
             if (HasByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP))
             {
-                RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                SetPvPStateFlag(UNIT_BYTE2_FLAG_FFA_PVP, false);
                 sScriptMgr->OnPlayerFfaPvpStateUpdate(this, false);
             }
-            for (ControlSet::iterator itr = m_Controlled.begin();
-                 itr != m_Controlled.end(); ++itr)
-                (*itr)->RemoveByteFlag(UNIT_FIELD_BYTES_2, 1,
-                                       UNIT_BYTE2_FLAG_FFA_PVP);
 
             // xinef: iterate attackers
             AttackerSet        toRemove;
@@ -1641,7 +1796,7 @@ void Player::UpdatePotionCooldown(Spell* spell)
                     proto->Spells[idx].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
                     if (SpellInfo const* spellInfo =
                             sSpellMgr->GetSpellInfo(proto->Spells[idx].SpellId))
-                        SendCooldownEvent(spellInfo, GetLastPotionId());
+                        GetSpellHistory()->SendCooldownEvent(spellInfo, GetLastPotionId());
     }
     // from spell cases (m_lastPotionId set in Spell::SendSpellCooldown)
     else
@@ -1649,7 +1804,7 @@ void Player::UpdatePotionCooldown(Spell* spell)
         if (spell->IsIgnoringCooldowns())
             return;
 
-        SendCooldownEvent(spell->m_spellInfo, m_lastPotionId, spell);
+        GetSpellHistory()->SendCooldownEvent(spell->m_spellInfo, m_lastPotionId, spell);
     }
 
     SetLastPotionId(0);
@@ -1774,6 +1929,11 @@ void Player::UpdateVisibilityOf(T* target, UpdateData& data,
 void Player::GetInitialVisiblePackets(Unit* target)
 {
     GetAurasForTarget(target);
+
+    for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+        if (Spell* spell = target->GetCurrentSpell(type))
+            spell->SendResumeCastBar(this);
+
     if (target->IsAlive())
     {
         if (target->HasUnitState(UNIT_STATE_MELEE_ATTACKING) &&
@@ -1791,7 +1951,11 @@ void Player::UpdateVisibilityOf(WorldObject* target)
             if (target->IsCreature())
                 BeforeVisibilityDestroy<Creature>(target->ToCreature(), this);
 
-            target->DestroyForPlayer(this);
+            UpdateData data;
+            target->BuildOutOfRangeUpdateBlock(&data);
+            WorldPacket packet;
+            data.BuildPacket(packet);
+            SendDirectMessage(&packet);
             GetObjectVisibilityContainer().UnlinkWorldObjectVisibility(target);
         }
     }
@@ -1807,6 +1971,40 @@ void Player::UpdateVisibilityOf(WorldObject* target)
             // client)
             if (target->IsUnit())
                 GetInitialVisiblePackets((Unit*) target);
+        }
+    }
+}
+
+void Player::UpdateVisibilityOf(WorldObject* target, Acore::VisibilityUpdateBatch& batch, bool addPendingUpdate)
+{
+    if (addPendingUpdate)
+        GetMap()->AddObjectToPendingUpdateList(target);
+
+    if (HaveAtClient(target))
+    {
+        if (!CanSeeOrDetect(target, false, true))
+        {
+            if (Creature* creature = target->ToCreature())
+            {
+                if (GetPetGUID() == creature->GetGUID() && creature->IsPet())
+                {
+                    // Flush before pet removal so no observer keeps pending pointers to the pet.
+                    batch.FlushAll();
+                    BeforeVisibilityDestroy<Creature>(creature, this);
+                }
+            }
+
+            batch.AddOutOfRangeGuid(this, target->GetGUID());
+            GetObjectVisibilityContainer().UnlinkWorldObjectVisibility(target);
+        }
+    }
+    else
+    {
+        if (CanSeeOrDetect(target, false, true))
+        {
+            batch.AppendCreate(this, target);
+            GetObjectVisibilityContainer().LinkWorldObjectVisibility(target);
+            batch.FlushIfFull(this);
         }
     }
 }
@@ -2092,7 +2290,16 @@ void Player::UpdateCharmedAI()
 
     if (!target || !IsValidAttackTarget(target))
     {
-        target = SelectNearbyTarget(nullptr, GetMap()->IsDungeon() ? 100.f : 30.f);
+        float const targetSearchDistance = GetMap()->IsDungeon() ? 100.f : 30.f;
+
+        // NPC mind controls should turn a player against their group before
+        // considering unrelated nearby units.
+        if (charmer->IsCreature())
+            target = SelectCharmedAIGroupTarget(targetSearchDistance);
+
+        if (!target)
+            target = SelectNearbyTarget(nullptr, targetSearchDistance);
+
         if (!target)
         {
             if (!HasUnitState(UNIT_STATE_FOLLOW))
@@ -2123,15 +2330,15 @@ void Player::UpdateCharmedAI()
                 if (urand(0, 1))
                 {
                     if (m_charmAISpells[SPELL_T_STUN] &&
-                        !HasSpellCooldown(m_charmAISpells[SPELL_T_STUN]))
+                        !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_T_STUN]))
                         CastSpell(target, m_charmAISpells[SPELL_T_STUN], false);
                     else if (m_charmAISpells[SPELL_ROOT_OR_FEAR] &&
-                             !HasSpellCooldown(
+                             !GetSpellHistory()->HasCooldown(
                                  m_charmAISpells[SPELL_ROOT_OR_FEAR]))
                         CastSpell(target, m_charmAISpells[SPELL_ROOT_OR_FEAR],
                                   false);
                     else if (m_charmAISpells[SPELL_IMMUNITY] &&
-                             !HasSpellCooldown(m_charmAISpells[SPELL_IMMUNITY]))
+                             !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_IMMUNITY]))
                         CastSpell(this, m_charmAISpells[SPELL_IMMUNITY], true);
                 }
                 else
@@ -2140,7 +2347,7 @@ void Player::UpdateCharmedAI()
                     {
                     case 0:
                         if (m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd] &&
-                            !HasSpellCooldown(
+                            !GetSpellHistory()->HasCooldown(
                                 m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd]))
                             CastSpell(
                                 target,
@@ -2149,7 +2356,7 @@ void Player::UpdateCharmedAI()
                         break;
                     case 1:
                         if (m_charmAISpells[SPELL_DOT_DAMAGE] &&
-                            !HasSpellCooldown(
+                            !GetSpellHistory()->HasCooldown(
                                 m_charmAISpells[SPELL_DOT_DAMAGE]))
                             CastSpell(target, m_charmAISpells[SPELL_DOT_DAMAGE],
                                       false);
@@ -2163,7 +2370,7 @@ void Player::UpdateCharmedAI()
                 {
                 case 0:
                     if (m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd] &&
-                        !HasSpellCooldown(
+                        !GetSpellHistory()->HasCooldown(
                             m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd]))
                         CastSpell(target,
                                   m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd],
@@ -2171,7 +2378,7 @@ void Player::UpdateCharmedAI()
                     break;
                 case 1:
                     if (m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd] &&
-                        !HasSpellCooldown(
+                        !GetSpellHistory()->HasCooldown(
                             m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd]))
                         CastSpell(target,
                                   m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd],
@@ -2179,7 +2386,7 @@ void Player::UpdateCharmedAI()
                     break;
                 case 2:
                     if (m_charmAISpells[SPELL_DOT_DAMAGE] &&
-                        !HasSpellCooldown(m_charmAISpells[SPELL_DOT_DAMAGE]))
+                        !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_DOT_DAMAGE]))
                         CastSpell(target, m_charmAISpells[SPELL_DOT_DAMAGE],
                                   false);
                     break;
@@ -2192,10 +2399,10 @@ void Player::UpdateCharmedAI()
             {
                 GetMotionMaster()->MoveChase(target, 2.0f);
                 if (m_charmAISpells[SPELL_T_CHARGE] &&
-                    !HasSpellCooldown(m_charmAISpells[SPELL_T_CHARGE]))
+                    !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_T_CHARGE]))
                     CastSpell(target, m_charmAISpells[SPELL_T_CHARGE], false);
                 else if (m_charmAISpells[SPELL_FAST_RUN] &&
-                         !HasSpellCooldown(m_charmAISpells[SPELL_FAST_RUN]))
+                         !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_FAST_RUN]))
                     CastSpell(this, m_charmAISpells[SPELL_FAST_RUN], false);
             }
 
@@ -2206,7 +2413,7 @@ void Player::UpdateCharmedAI()
             {
             case 0:
                 if (m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd] &&
-                    !HasSpellCooldown(
+                    !GetSpellHistory()->HasCooldown(
                         m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd]))
                     CastSpell(target,
                               m_charmAISpells[SPELL_INSTANT_DAMAGE + rnd],
@@ -2214,19 +2421,45 @@ void Player::UpdateCharmedAI()
                 break;
             case 1:
                 if (m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd] &&
-                    !HasSpellCooldown(
+                    !GetSpellHistory()->HasCooldown(
                         m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd]))
                     CastSpell(target, m_charmAISpells[SPELL_HIGH_DAMAGE1 + rnd],
                               false);
                 break;
             case 2:
                 if (m_charmAISpells[SPELL_DOT_DAMAGE] &&
-                    !HasSpellCooldown(m_charmAISpells[SPELL_DOT_DAMAGE]))
+                    !GetSpellHistory()->HasCooldown(m_charmAISpells[SPELL_DOT_DAMAGE]))
                     CastSpell(target, m_charmAISpells[SPELL_DOT_DAMAGE], false);
                 break;
             }
         }
     }
+}
+
+Unit* Player::SelectCharmedAIGroupTarget(float distance) const
+{
+    Group const* group = GetGroup();
+    if (!group)
+        return nullptr;
+
+    Player* target = nullptr;
+    for (GroupReference const* itr = group->GetFirstMember(); itr; itr = itr->next())
+    {
+        Player* member = itr->GetSource();
+        if (!member || member == this || !member->IsInWorld())
+            continue;
+
+        if (!IsWithinDistInMap(member, distance) || !IsWithinLOSInMap(member))
+            continue;
+
+        if ((!IsHostileTo(member) && !member->IsHostileTo(this)) || !IsValidAttackTarget(member))
+            continue;
+
+        if (!target || GetDistanceOrder(member, target))
+            target = member;
+    }
+
+    return target;
 }
 
 void Player::UpdateLootAchievements(LootItem* item, Loot* loot)
@@ -2248,12 +2481,45 @@ void Player::UpdateAchievementCriteria(AchievementCriteriaTypes type,
                                                 unit);
 }
 
+void Player::UpdateNearTeleportTimeout()
+{
+    // Until the client acks a near teleport, the server keeps the old position: finish it as the ack would, and
+    // keep ignoring the client's positions until its ack arrives, since they may predate the teleport
+    // Set first: a teleport the completion starts (zone update, delayed operations) replaces the wait
+    if (IsBeingTeleportedNear() && !HasDelayedTeleport() &&
+        GameTime::GetGameTime().count() >= GetSemaphoreTeleportNear() + NEAR_TELEPORT_ACK_TIMEOUT)
+    {
+        SetNearTeleportAckOverdue(true);
+        GetSession()->CompleteNearTeleport();
+    }
+}
+
 void Player::UpdateFallInformationIfNeed(MovementInfo const& minfo,
                                          uint16              opcode)
 {
-    if (m_lastFallTime >= minfo.fallTime ||
-        m_lastFallZ <= minfo.pos.GetPositionZ() || opcode == MSG_MOVE_FALL_LAND)
+    bool const falling = minfo.HasMovementFlag(MOVEMENTFLAG_FALLING);
+
+    // A knockback restarts the client fall timer but keeps the fall start, so the timer no longer bounds the fall
+    if (opcode == CMSG_MOVE_KNOCK_BACK_ACK)
+        m_lastFallFromClient = false;
+    // Once a fall is under way, the client fall timer no longer restarts it: a higher position, a landing or the
+    // client's fall reset still do
+    else if ((!(falling && IsFallingByClient()) && m_lastFallTime >= minfo.fallTime) ||
+             m_lastFallZ <= minfo.pos.GetPositionZ() || opcode == MSG_MOVE_FALL_LAND ||
+             opcode == CMSG_MOVE_FALL_RESET)
+    {
         SetFallInformation(minfo.fallTime, minfo.pos.GetPositionZ());
+        m_lastFallFromClient = true;
+    }
+
+    if (falling)
+        _clientFallSplineId = movespline->GetId();
+    else
+    {
+        _clientFallSplineId.reset();
+        // The start height can be kept from an earlier fall, but the next fall can't have begun before this packet
+        _lastFallServerTime = getMSTime();
+    }
 }
 
 void Player::UpdateSpecCount(uint8 count)
@@ -2373,12 +2639,28 @@ uint32 Player::GetSpellQueueWindow() const
     return sWorld->getIntConfig(CONFIG_SPELL_QUEUE_WINDOW);
 }
 
-bool Player::CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo)
+Optional<SystemTimePoint> Player::GetQueuedCastEarliestGcdStart() const
 {
-    if (GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo))
+    if (!_executingCastRequestQueuedTime)
+        return {};
+
+    // Bounded by the queue window too, so a replay after a long world update still gets most of its GCD
+    return std::max(*_executingCastRequestQueuedTime, GameTime::GetSystemTime() - Milliseconds(GetSpellQueueWindow()));
+}
+
+PendingSpellCastRequest::PendingSpellCastRequest(uint32 spellId, uint32 category, uint8 castCount, WorldPacket&& packet,
+    bool item /*= false*/, uint32 itemEntry /*= 0*/)
+    : spellId(spellId), category(category), CastCount(castCount), requestPacket(std::move(packet)), isItem(item),
+      ItemEntry(itemEntry), QueuedTime(GameTime::GetSystemTime())
+{
+}
+
+bool Player::CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo, uint32 itemEntry /*= 0*/)
+{
+    if (GetSpellHistory()->HasGlobalCooldown(spellInfo))
         return false;
 
-    if (GetSpellCooldownDelay(spellInfo->Id) > GetSpellQueueWindow())
+    if (GetSpellHistory()->GetRemainingCooldown(spellInfo, itemEntry) > GetSpellQueueWindow())
         return false;
 
     for (CurrentSpellTypes spellSlot : {CURRENT_MELEE_SPELL, CURRENT_GENERIC_SPELL})
@@ -2399,7 +2681,7 @@ PendingSpellCastRequest const* Player::GetCastRequest(uint32 category) const
     return nullptr;
 }
 
-bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
+bool Player::CanRequestSpellCast(SpellInfo const* spellInfo, uint32 itemEntry /*= 0*/)
 {
     if (!sWorld->getBoolConfig(CONFIG_SPELL_QUEUE_ENABLED))
         return false;
@@ -2408,10 +2690,10 @@ bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
     if (GetCastRequest(spellInfo->GetCategory()))
         return false;
 
-    if (GetGlobalCooldownMgr().GetGlobalCooldown(spellInfo) > GetSpellQueueWindow())
+    if (GetSpellHistory()->GetRemainingGlobalCooldown(spellInfo) > GetSpellQueueWindow())
         return false;
 
-    if (GetSpellCooldownDelay(spellInfo->Id) > GetSpellQueueWindow())
+    if (GetSpellHistory()->GetRemainingCooldown(spellInfo, itemEntry) > GetSpellQueueWindow())
         return false;
 
     // If there is an existing cast that will last longer than the allowable
@@ -2424,44 +2706,50 @@ bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
     return true;
 }
 
-void Player::ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* request, bool isCancel /* = false*/)
+void Player::ExecuteSpellCastRequest(PendingSpellCastRequest& request)
 {
-    if (isCancel)
-        request->cancelInProgress = true;
-
     if (WorldSession* session = GetSession())
     {
-        if (request->isItem)
-            session->HandleUseItemOpcode(request->requestPacket);
+        _executingCastRequestQueuedTime = request.QueuedTime;
+        if (request.isItem)
+            session->HandleUseItemOpcode(request.requestPacket);
         else
-            session->HandleCastSpellOpcode(request->requestPacket);
+            session->HandleCastSpellOpcode(request.requestPacket);
+
+        _executingCastRequestQueuedTime.reset();
     }
+}
+
+void Player::CancelSpellCastRequests()
+{
+    // The client keeps a cast pending, with its action button lit, until the server answers it
+    for (PendingSpellCastRequest const& request : SpellQueue)
+        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(request.spellId))
+            Spell::SendCastResult(this, spellInfo, request.CastCount, SPELL_FAILED_DONT_REPORT);
+
+    SpellQueue.clear();
 }
 
 void Player::ProcessSpellQueue()
 {
     while (!SpellQueue.empty())
     {
-        PendingSpellCastRequest& request = SpellQueue.front(); // Peek at the first spell
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(request.spellId);
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(SpellQueue.front().spellId); // Peek at the first spell
         if (!spellInfo)
         {
-            LOG_ERROR("entities.player", "Player::ProcessSpellQueue: Invalid spell {}", request.spellId);
+            LOG_ERROR("entities.player", "Player::ProcessSpellQueue: Invalid spell {}", SpellQueue.front().spellId);
             SpellQueue.clear();
             break;
         }
-        if (CanExecutePendingSpellCastRequest(spellInfo))
+        if (CanExecutePendingSpellCastRequest(spellInfo, SpellQueue.front().ItemEntry))
         {
-            ExecuteOrCancelSpellCastRequest(&request);
-
-            // ExecuteOrCancelSpellCastRequest() can lead to clearing the SpellQueue.
+            // Take the request out first: its own cast answers it, and that cast can clear the queue.
             // Example scenario:
             //   Handling a spell → Dealing damage to yourself (e.g., spell_pri_vampiric_touch) →
-            //   Killing yourself → Player::setDeathState() → SpellQueue.clear().
-            // Calling std::deque::pop_front() on an empty deque results in undefined behavior,
-            // so an additional check is added.
-            if (!SpellQueue.empty())
-                SpellQueue.pop_front();
+            //   Killing yourself → Player::setDeathState() → CancelSpellCastRequests().
+            PendingSpellCastRequest request = std::move(SpellQueue.front());
+            SpellQueue.pop_front();
+            ExecuteSpellCastRequest(request);
         }
         else // If the first spell can't execute, stop processing
             break;

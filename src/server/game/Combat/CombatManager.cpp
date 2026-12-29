@@ -95,7 +95,11 @@ void CombatReference::EndCombat()
             secondAI->JustExitedCombat();
 
     // ...and finally clean up the reference object
-    delete this;
+    // CombatReference has no virtual destructor, so a PvP ref must be deleted as its real type
+    if (_isPvP)
+        delete static_cast<PvPCombatReference*>(this);
+    else
+        delete this;
 }
 
 void CombatReference::Refresh()
@@ -116,6 +120,18 @@ void CombatReference::Refresh()
         CombatManager::NotifyAICombat(first, second);
     if (needSecondAI)
         CombatManager::NotifyAICombat(second, first);
+}
+
+// brings only one side back into combat
+void CombatReference::RefreshFor(Unit* who)
+{
+    bool& suppressed = who == first ? _suppressFirst : _suppressSecond;
+    if (!suppressed)
+        return;
+
+    suppressed = false;
+    if (who->GetCombatManager().UpdateOwnerCombatState())
+        CombatManager::NotifyAICombat(who, GetOther(who));
 }
 
 void CombatReference::SuppressFor(Unit* who)
@@ -216,6 +232,9 @@ bool CombatManager::SetInCombatWith(Unit* who, bool addSecondUnitSuppressed)
     // Are we already in combat? If yes, refresh pvp combat
     if (PvPCombatReference* existingPvpRef = Acore::Containers::MapGetValuePtr(_pvpRefs, who->GetGUID()))
     {
+        // a ref kept alive past a death runs out on its own - don't extend it or pull the corpse back into combat
+        if (!_owner->IsAlive() || !who->IsAlive())
+            return true;
         existingPvpRef->RefreshTimer();
         existingPvpRef->Refresh();
         return true;
@@ -269,25 +288,44 @@ bool CombatManager::IsInCombatWith(Unit const* who) const
 
 void CombatManager::InheritCombatStatesFrom(Unit const* who)
 {
+    // who is not in combat through its suppressed refs, so there is nothing to inherit from them. The target can be out
+    // of that combat too (it vanished, or a missile has not reached it yet), and the help must not bring it in
     CombatManager const& mgr = who->GetCombatManager();
     for (auto& ref : mgr._pveRefs)
     {
-        if (!IsInCombatWith(ref.first))
+        if (!ref.second->IsSuppressedFor(who) && !IsInCombatWith(ref.first))
         {
             Unit* target = ref.second->GetOther(who);
             if ((_owner->IsImmuneToPC() && target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED)) ||
                 (_owner->IsImmuneToNPC() && !target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED)))
                 continue;
-            SetInCombatWith(target);
+            SetInCombatWith(target, ref.second->IsSuppressedFor(target));
         }
     }
     for (auto& ref : mgr._pvpRefs)
     {
+        if (ref.second->IsSuppressedFor(who))
+            continue;
+
         Unit* target = ref.second->GetOther(who);
         if ((_owner->IsImmuneToPC() && target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED)) ||
             (_owner->IsImmuneToNPC() && !target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED)))
             continue;
-        SetInCombatWith(target);
+
+        // the target stays out of combat: refresh the existing ref for our side only
+        bool const targetSuppressed = ref.second->IsSuppressedFor(target);
+        PvPCombatReference* ownRef = Acore::Containers::MapGetValuePtr(_pvpRefs, ref.first);
+        if (targetSuppressed && ownRef && ownRef->IsSuppressedFor(target))
+        {
+            if (_owner->IsAlive() && target->IsAlive())
+            {
+                ownRef->RefreshTimer();
+                ownRef->RefreshFor(_owner);
+            }
+            continue;
+        }
+
+        SetInCombatWith(target, targetSuppressed);
     }
 }
 
@@ -332,6 +370,12 @@ void CombatManager::SuppressPvPCombat()
             ownerAI->JustExitedCombat();
 }
 
+void CombatManager::RestartPvPCombatTimers()
+{
+    for (auto const& pair : _pvpRefs)
+        pair.second->RefreshTimer();
+}
+
 void CombatManager::EndAllPvECombat()
 {
     // cannot have threat without combat
@@ -343,31 +387,23 @@ void CombatManager::EndAllPvECombat()
 
 void CombatManager::RevalidateCombat()
 {
-    auto it = _pveRefs.begin(), end = _pveRefs.end();
-    while (it != end)
+    // EndCombat's combat-exit handling (AI, scripts, aura removal) can end or create more of our refs, so no
+    // iterator may be held across it: collect the invalid guids first, then look each one up again
+    auto endInvalidCombat = [this](auto& refs)
     {
-        CombatReference* const ref = it->second;
-        if (!CanBeginCombat(_owner, ref->GetOther(_owner)))
-        {
-            it = _pveRefs.erase(it), end = _pveRefs.end(); // erase manually here to avoid iterator invalidation
-            ref->EndCombat();
-        }
-        else
-            ++it;
-    }
+        std::vector<ObjectGuid> invalid;
+        for (auto const& [guid, ref] : refs)
+            if (!CanBeginCombat(_owner, ref->GetOther(_owner)))
+                invalid.push_back(guid);
 
-    auto it2 = _pvpRefs.begin(), end2 = _pvpRefs.end();
-    while (it2 != end2)
-    {
-        CombatReference* const ref = it2->second;
-        if (!CanBeginCombat(_owner, ref->GetOther(_owner)))
-        {
-            it2 = _pvpRefs.erase(it2), end2 = _pvpRefs.end(); // erase manually here to avoid iterator invalidation
-            ref->EndCombat();
-        }
-        else
-            ++it2;
-    }
+        for (ObjectGuid const& guid : invalid)
+            if (auto* ref = Acore::Containers::MapGetValuePtr(refs, guid))
+                if (!CanBeginCombat(_owner, ref->GetOther(_owner)))
+                    ref->EndCombat();
+    };
+
+    endInvalidCombat(_pveRefs);
+    endInvalidCombat(_pvpRefs);
 }
 
 void CombatManager::EndAllPvPCombat()

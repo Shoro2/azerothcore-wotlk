@@ -18,6 +18,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
+#include "DBCStores.h"
 #include "GameEventMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -27,6 +28,7 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldConfig.h"
 
 using namespace Acore::ChatCommands;
 
@@ -110,7 +112,7 @@ public:
                 locale = 0;
                 for (; locale < TOTAL_LOCALES; ++locale)
                 {
-                    if (locale == handler->GetSessionDbcLocale())
+                    if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                     {
                         continue;
                     }
@@ -355,7 +357,7 @@ public:
 
                 for (; locale < TOTAL_LOCALES; ++locale)
                 {
-                    if (locale == handler->GetSessionDbcLocale())
+                    if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                     {
                         continue;
                     }
@@ -595,7 +597,7 @@ public:
                     locale = 0;
                     for (; locale < TOTAL_LOCALES; ++locale)
                     {
-                        if (locale == handler->GetSessionDbcLocale())
+                        if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                         {
                             continue;
                         }
@@ -928,7 +930,7 @@ public:
                 locale = 0;
                 for (; locale < TOTAL_LOCALES; ++locale)
                 {
-                    if (locale == handler->GetSessionDbcLocale())
+                    if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                     {
                         continue;
                     }
@@ -1035,7 +1037,7 @@ public:
                     locale = 0;
                     for (; locale < TOTAL_LOCALES; ++locale)
                     {
-                        if (locale == handler->GetSessionDbcLocale())
+                        if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                         {
                             continue;
                         }
@@ -1296,7 +1298,7 @@ public:
 
                 for (; locale < TOTAL_LOCALES; ++locale)
                 {
-                    if (locale == handler->GetSessionDbcLocale())
+                    if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                     {
                         continue;
                     }
@@ -1452,7 +1454,7 @@ public:
                 locale = 0;
                 for (; locale < TOTAL_LOCALES; ++locale)
                 {
-                    if (locale == handler->GetSessionDbcLocale())
+                    if (locale == handler->GetSessionDbcLocale() || !IsLocaleRegistered(LocaleConstant(locale)))
                     {
                         continue;
                     }

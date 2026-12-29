@@ -33,6 +33,9 @@
 #include "SpellMgr.h"
 #include "WorldState.h"
 
+// Highest base skill value of the 3.3.5a client (Grand Master, level 80)
+static constexpr uint32 MAX_CONDITION_SKILL_VALUE = 450;
+
 // Checks if object meets the condition
 // Can have CONDITION_SOURCE_TYPE_NONE && !mReferenceId if called from a special event (ie: eventAI)
 bool Condition::Meets(ConditionSourceInfo& sourceInfo)
@@ -1243,6 +1246,7 @@ void ConditionMgr::LoadConditions(bool isReload)
                 ConditionList mCondList;
                 ConditionReferenceStore[uRefId] = mCondList;
             }
+            AddItemConditionId(*cond);
             ConditionReferenceStore[uRefId].push_back(cond); // add to reference storage
             count++;
             continue;
@@ -1280,6 +1284,8 @@ void ConditionMgr::LoadConditions(bool isReload)
             LOG_ERROR("condition", "Condition type {} entry {} has any ErrorType, ErrorTextId ({}) is set, set to 0!", uint32(cond->SourceType), cond->SourceEntry, cond->ErrorTextId);
             cond->ErrorTextId = 0;
         }
+
+        AddItemConditionId(*cond);
 
         if (cond->SourceGroup || cond->SourceType == CONDITION_SOURCE_TYPE_PLAYER_LOOT_TEMPLATE
             || cond->SourceType == CONDITION_SOURCE_TYPE_OBJECT_VISIBILITY)
@@ -1417,6 +1423,17 @@ void ConditionMgr::LoadConditions(bool isReload)
     LOG_INFO("server.loading", " ");
 }
 
+void ConditionMgr::AddItemConditionId(Condition const& cond)
+{
+    if (cond.ConditionType == CONDITION_ITEM || cond.ConditionType == CONDITION_ITEM_EQUIPPED)
+        _itemConditionIds.insert(cond.ConditionValue1);
+
+    // A gem comes and goes with the item it sits in, so then every item counts
+    if (cond.ConditionType == CONDITION_ITEM_EQUIPPED)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(cond.ConditionValue1))
+            _hasGemCondition |= proto->GemProperties != 0;
+}
+
 bool ConditionMgr::addToLootTemplate(Condition* cond, LootTemplate* loot)
 {
     if (!loot)
@@ -1448,7 +1465,7 @@ bool ConditionMgr::addToGossipMenus(Condition* cond)
         }
     }
 
-    LOG_ERROR("sql.sql", "addToGossipMenus: GossipMenu {} not found", cond->SourceGroup);
+    LOG_ERROR("sql.sql", "addToGossipMenus: GossipMenu {} Text {} not found", cond->SourceGroup, cond->SourceEntry);
     return false;
 }
 
@@ -2133,7 +2150,10 @@ bool ConditionMgr::isConditionTypeValid(Condition* cond)
             return false;
         }
 
-        if (cond->ConditionValue2 < 1 || cond->ConditionValue2 > sWorld->GetConfigMaxSkillValue())
+        // A lower MaxPlayerLevel must not drop WotLK skill conditions: a dropped condition lifts its
+        // restriction, while a kept one simply fails until the level cap is raised.
+        uint32 const maxSkillValue = std::max<uint32>(MAX_CONDITION_SKILL_VALUE, sWorld->GetConfigMaxSkillValue());
+        if (cond->ConditionValue2 < 1 || cond->ConditionValue2 > maxSkillValue)
         {
             LOG_ERROR("sql.sql", "Skill condition specifies invalid skill value ({}), skipped", cond->ConditionValue2);
             return false;
@@ -2737,6 +2757,8 @@ void ConditionMgr::Clean()
     }
 
     ObjectVisibilityConditionStore.clear();
+    _itemConditionIds.clear();
+    _hasGemCondition = false;
 
     // this is a BIG hack, feel free to fix it if you can figure out the ConditionMgr ;)
     for (std::list<Condition*>::const_iterator itr = AllocatedMemoryStore.begin(); itr != AllocatedMemoryStore.end(); ++itr) delete *itr;

@@ -22,7 +22,9 @@
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
+#include "Unit.h"
 #include "UnitAI.h"
+#include <cmath>
 /*
  * Scripts for spells with SPELLFAMILY_PALADIN and SPELLFAMILY_GENERIC spells used by paladin players.
  * Ordered alphabetically using scriptname.
@@ -139,6 +141,7 @@ enum PaladinProcSpells
     SPELL_PALADIN_BEACON_OF_LIGHT_HL             = 53652,
     SPELL_PALADIN_BEACON_OF_LIGHT_FOL            = 53653,
     SPELL_PALADIN_BEACON_OF_LIGHT_HS             = 53654,
+    SPELL_PALADIN_LAY_ON_HANDS_R1                = 633,
     SPELL_PALADIN_HOLY_LIGHT_R1                  = 635,
     SPELL_PALADIN_FLASH_OF_LIGHT_R1              = 19750,
     SPELL_PALADIN_GLYPH_OF_HOLY_LIGHT_HEAL       = 54968,
@@ -1051,12 +1054,6 @@ class spell_pal_lay_on_hands : public SpellScript
             });
     }
 
-    bool Load() override
-    {
-        _manaAmount = 0;
-        return true;
-    }
-
     void HandleMaxHealthHeal(SpellEffIndex /*effIndex*/)
     {
         Unit* caster = GetCaster();
@@ -1083,30 +1080,17 @@ class spell_pal_lay_on_hands : public SpellScript
                 if (target->HasAnyAuras(SPELL_PALADIN_FORBEARANCE, SPELL_PALADIN_AVENGING_WRATH_MARKER, SPELL_PALADIN_IMMUNE_SHIELD_MARKER))
                     return SPELL_FAILED_TARGET_AURASTATE;
 
-        // Xinef: Glyph of Divinity
-        if (Unit* target = GetExplTargetUnit())
-            if (target->HasActivePowerType(POWER_MANA))
-                _manaAmount = target->GetPower(POWER_MANA);
-
         return SPELL_CAST_OK;
     }
 
     void HandleScript()
     {
         Unit* caster = GetCaster();
-        Unit* target = GetHitUnit();
-        if (caster == target)
+        if (caster == GetHitUnit())
         {
             caster->CastSpell(caster, SPELL_PALADIN_FORBEARANCE, true);
             caster->CastSpell(caster, SPELL_PALADIN_AVENGING_WRATH_MARKER, true);
             caster->CastSpell(caster, SPELL_PALADIN_IMMUNE_SHIELD_MARKER, true);
-        }
-        // Xinef: Glyph of Divinity
-        else if (target && caster->HasAura(54939) && GetSpellInfo()->Id != 633 && _manaAmount > 0) // excluding first rank
-        {
-            _manaAmount = target->GetPower(POWER_MANA) - _manaAmount;
-            if (_manaAmount > 0)
-                caster->CastCustomSpell(54986 /*Energize*/, SPELLVALUE_BASE_POINT1, _manaAmount, caster, true);
         }
     }
 
@@ -1116,8 +1100,6 @@ class spell_pal_lay_on_hands : public SpellScript
         AfterHit += SpellHitFn(spell_pal_lay_on_hands::HandleScript);
         OnEffectHitTarget += SpellEffectFn(spell_pal_lay_on_hands::HandleMaxHealthHeal, EFFECT_0, SPELL_EFFECT_HEAL_MAX_HEALTH);
     }
-
-    int32 _manaAmount;
 };
 
 // 31789 - Righteous Defense
@@ -1214,7 +1196,8 @@ class spell_pal_seal_of_righteousness : public AuraScript
             holy += aurEffPaladin->GetAmount();
         }
 
-        int32 bp = std::max<int32>(0, int32((ap * 0.022f + 0.044f * holy) * GetTarget()->GetAttackTime(BASE_ATTACK) / 1000));
+        float damage = (ap * 0.022f + 0.044f * holy) * GetTarget()->GetAttackTime(BASE_ATTACK) / 1000.0f;
+        int32 bp = std::max<int32>(0, int32(std::round(damage)));
         GetTarget()->CastCustomSpell(SPELL_PALADIN_SEAL_OF_RIGHTEOUSNESS, SPELLVALUE_BASE_POINT0, bp, eventInfo.GetProcTarget(), true, nullptr, aurEff);
 
         // Judgements of the Just: Seal of Righteousness procs
@@ -1453,8 +1436,9 @@ class spell_pal_hand_of_protection : public SpellScript
     SpellCastResult CheckCast()
     {
         Unit* caster = GetCaster();
+        Unit* target = GetExplTargetUnit();
 
-        if (!caster->GetTarget() || caster->GetTarget() == caster->GetGUID())
+        if (!target || target == caster)
             return SPELL_CAST_OK;
 
         if (caster->HasStunAura())
@@ -1741,7 +1725,7 @@ class spell_pal_glyph_of_divinity : public AuraScript
         if (caster == eventInfo.GetActionTarget())
             return;
 
-        int32 amount = GetSpellInfo()->Effects[EFFECT_1].CalcValue() * 2;
+        int32 amount = spellInfo->Effects[EFFECT_1].CalcValue() * 2;
         caster->CastCustomSpell(SPELL_PALADIN_GLYPH_OF_DIVINITY_PROC, SPELLVALUE_BASE_POINT1, amount, nullptr, true, nullptr, aurEff);
     }
 
@@ -2220,7 +2204,8 @@ class spell_pal_light_s_beacon : public AuraScript
             SPELL_PALADIN_BEACON_OF_LIGHT_FOL,
             SPELL_PALADIN_BEACON_OF_LIGHT_HS,
             SPELL_PALADIN_HOLY_LIGHT_R1,
-            SPELL_PALADIN_FLASH_OF_LIGHT_R1
+            SPELL_PALADIN_FLASH_OF_LIGHT_R1,
+            SPELL_PALADIN_LAY_ON_HANDS_R1
         });
     }
 
@@ -2252,8 +2237,9 @@ class spell_pal_light_s_beacon : public AuraScript
         else
             healSpellId = SPELL_PALADIN_BEACON_OF_LIGHT_HS;
 
-        // Use heal amount before target-specific modifiers to avoid copying them
-        uint32 healAmount = healInfo->GetHealBeforeTakenMods();
+        // Lay on Hands applies target modifiers before HealInfo is built, so use its unmodified base heal.
+        uint32 healAmount = procSpell->IsRankOf(sSpellMgr->AssertSpellInfo(SPELL_PALADIN_LAY_ON_HANDS_R1)) ?
+            eventInfo.GetActor()->GetMaxHealth() : healInfo->GetHealBeforeTakenMods();
         int32 heal = CalculatePct(healAmount, aurEff->GetAmount());
 
         Unit* beaconTarget = GetCaster();

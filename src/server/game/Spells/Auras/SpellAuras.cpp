@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "SpellAuras.h"
 #include "ArenaSpectator.h"
 #include "CellImpl.h"
 #include "Common.h"
@@ -27,8 +28,11 @@
 #include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "Unit.h"
@@ -48,7 +52,7 @@ static constexpr int32 UPDATE_TARGET_MAP_INTERVAL = 500;
 
 AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint8 effMask):
     _target(target), _base(aura), _removeMode(AURA_REMOVE_NONE), _slot(MAX_AURAS),
-    _flags(AFLAG_NONE), _effectsToApply(effMask), _needClientUpdate(false), _disableMask(0)
+    _flags(AFLAG_NONE), _effectsToApply(effMask), _needClientUpdate(false), _isApplied(false), _disableMask(0)
 {
     ASSERT(GetTarget() && GetBase());
 
@@ -63,19 +67,7 @@ AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint8 e
             slot = foundAura->GetSlot();
         }
         else
-        {
-            Unit::VisibleAuraMap const* visibleAuras = GetTarget()->GetVisibleAuras();
-            // lookup for free slots in units visibleAuras
-            Unit::VisibleAuraMap::const_iterator itr = visibleAuras->find(0);
-            for (uint32 freeSlot = 0; freeSlot < MAX_AURAS; ++itr, ++freeSlot)
-            {
-                if (itr == visibleAuras->end() || itr->first != freeSlot)
-                {
-                    slot = freeSlot;
-                    break;
-                }
-            }
-        }
+            slot = GetTarget()->GetVisibleAuras()->FindFreeSlot();
 
         // Register Visible Aura
         if (slot < MAX_AURAS)
@@ -186,6 +178,50 @@ void AuraApplication::_HandleEffect(uint8 effIndex, bool apply)
     SetNeedClientUpdate();
 }
 
+bool AuraApplication::CanBeDispelled(uint32 dispelMask, bool steal) const
+{
+    Aura const* aura = GetBase();
+    SpellInfo const* spellInfo = aura->GetSpellInfo();
+
+    if (aura->IsPassive())
+        return false;
+
+    if (!(spellInfo->GetDispelMask() & dispelMask))
+        return false;
+
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (HasEffect(i) && (spellInfo->Effects[i].IsAreaAuraEffect() ||
+            spellInfo->Effects[i].IsEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA)))
+            return false;
+
+    if (steal)
+    {
+        if (!IsPositive())
+            return false;
+
+        if (spellInfo->IsChanneled() || spellInfo->HasAttribute(SPELL_ATTR4_CANNOT_BE_STOLEN))
+            return false;
+    }
+
+    return true;
+}
+
+uint8 AuraApplication::GetClientFlags() const
+{
+    Aura const* aura = GetBase();
+    SpellInfo const* spellInfo = aura->GetSpellInfo();
+    uint8 flags = _flags;
+    if (aura->GetMaxDuration() > 0 && !spellInfo->HasAttribute(SPELL_ATTR5_DO_NOT_DISPLAY_DURATION))
+        flags |= AFLAG_DURATION;
+
+    // passive auras and auras from another unit's area aura or paladin aura can't be cancelled
+    bool areaAura = spellInfo->HasAreaAuraEffect() || spellInfo->GetSpellSpecific() == SPELL_SPECIFIC_AURA;
+    if (aura->IsPassive() || (areaAura && !IsSelfcasted()))
+        flags &= ~AFLAG_POSITIVE;
+
+    return flags;
+}
+
 void AuraApplication::BuildUpdatePacket(ByteBuffer& data, bool remove) const
 {
     data << uint8(_slot);
@@ -200,19 +236,12 @@ void AuraApplication::BuildUpdatePacket(ByteBuffer& data, bool remove) const
 
     Aura const* aura = GetBase();
     data << uint32(aura->GetId());
-    uint32 flags = _flags;
-    if (aura->GetMaxDuration() > 0 && !aura->GetSpellInfo()->HasAttribute(SPELL_ATTR5_DO_NOT_DISPLAY_DURATION))
-        flags |= AFLAG_DURATION;
-
-    // paladin auras are positive for self-cast only
-    if (!IsSelfcasted() && aura->GetSpellInfo()->GetSpellSpecific() == SPELL_SPECIFIC_AURA)
-        flags &= ~AFLAG_POSITIVE;
-
+    uint8 flags = GetClientFlags();
     data << uint8(flags);
     data << uint8(aura->GetCasterLevel());
     // send stack amount for aura which could be stacked (never 0 - causes incorrect display) or charges
     // stack amount has priority over charges (checked on retail with spell 50262)
-    data << uint8(aura->GetSpellInfo()->StackAmount ? aura->GetStackAmount() : aura->GetCharges());
+    data << uint8(aura->GetSpellInfo()->StackAmount > 1 ? aura->GetStackAmount() : aura->GetCharges());
 
     if (!(flags & AFLAG_CASTER))
         data << aura->GetCasterGUID().WriteAsPacked();
@@ -227,6 +256,8 @@ void AuraApplication::BuildUpdatePacket(ByteBuffer& data, bool remove) const
 void AuraApplication::ClientUpdate(bool remove)
 {
     _needClientUpdate = false;
+    if (_slot < MAX_AURAS && _target->GetVisibleAura(_slot) == this)
+        _target->ClearVisibleAuraUpdate(_slot);
 
     WorldPacket data(SMSG_AURA_UPDATE);
     data << GetTarget()->GetPackGUID();
@@ -337,7 +368,14 @@ Aura* Aura::Create(SpellInfo const* spellproto, uint8 effMask, WorldObject* owne
     // try to get caster of aura
     if (casterGUID)
     {
-        if (owner->GetGUID() == casterGUID)
+        // world gameobjects can't own auras and they send empty casterguid
+        // checked on sniffs with spell 22247
+        if (casterGUID.IsGameObject())
+        {
+            caster = nullptr;
+            casterGUID.Clear();
+        }
+        else if (owner->GetGUID() == casterGUID)
             caster = owner->ToUnit();
         else
             caster = ObjectAccessor::GetUnit(*owner, casterGUID);
@@ -378,12 +416,12 @@ std::atomic<uint64> auraApplySequence{0};
 }
 
 Aura::Aura(SpellInfo const* spellproto, WorldObject* owner, Unit* caster, Item* castItem, ObjectGuid casterGUID, ObjectGuid itemGUID /*= ObjectGuid::Empty*/) :
-    m_spellInfo(spellproto), m_casterGuid(casterGUID ? casterGUID : caster->GetGUID()),
+    m_spellInfo(spellproto), m_casterGuid(casterGUID ? casterGUID : (caster ? caster->GetGUID() : ObjectGuid::Empty)),
     m_castItemGuid(itemGUID ? itemGUID : castItem ? castItem->GetGUID() : ObjectGuid::Empty), m_castItemEntry(castItem ? castItem->GetEntry() : 0), m_applyTime(GameTime::GetGameTime().count()),
     m_applySequence(auraApplySequence.fetch_add(1, std::memory_order_relaxed)),
-    m_owner(owner), m_timeCla(0), m_updateTargetMapInterval(0),
-    m_casterLevel(caster ? caster->GetLevel() : m_spellInfo->SpellLevel), m_procCharges(0), m_stackAmount(1),
-    m_isRemoved(false), m_isSingleTarget(false), m_isUsingCharges(false), m_triggeredByAuraSpellInfo(nullptr)
+    m_refreshTime(GameTime::GetGameTimeMS()), m_owner(owner), m_timeCla(0), m_updateTargetMapInterval(0),
+    m_casterLevel(caster ? caster->GetLevel() : m_spellInfo->SpellLevel), m_procCharges(0), m_stackAmount(1), PeriodicEffectMask(0),
+    m_isRemoved(false), m_isSingleTarget(false), m_isUsingCharges(false), Channeled(m_spellInfo->IsChanneled()), HasRemovedApplications(false), m_triggeredByAuraSpellInfo(nullptr)
 {
     if ((m_spellInfo->ManaPerSecond || m_spellInfo->ManaPerSecondPerLevel) && !m_spellInfo->HasAttribute(SPELL_ATTR2_NO_TARGET_PER_SECOND_COST))
         m_timeCla = 1 * IN_MILLISECONDS;
@@ -450,6 +488,12 @@ Unit* Aura::GetCaster() const
     return ObjectAccessor::GetUnit(*GetOwner(), GetCasterGUID());
 }
 
+bool Aura::HasCasterDiedSinceApply(Unit const* caster) const
+{
+    // auras on the caster itself that survive its death are passives or death persistent, never left behind
+    return caster && caster != GetOwner() && caster->GetLastDeathTime() >= m_refreshTime;
+}
+
 AuraObjectType Aura::GetType() const
 {
     if (!m_owner)
@@ -472,16 +516,7 @@ void Aura::_ApplyForTarget(Unit* target, Unit* caster, AuraApplication* auraApp)
 
     // set infinity cooldown state for spells
     if (m_spellInfo->IsCooldownStartedOnEvent() && !m_castItemGuid && caster)
-    {
-        if (caster->IsPlayer())
-        {
-            caster->ToPlayer()->AddSpellAndCategoryCooldowns(m_spellInfo, 0, nullptr, true);
-        }
-        else
-        {
-            caster->ToCreature()->AddSpellCooldown(m_spellInfo->Id, 0, infinityCooldownDelay);
-        }
-    }
+        caster->GetSpellHistory()->StartCooldown(m_spellInfo, 0, nullptr, true);
 }
 
 void Aura::_UnapplyForTarget(Unit* target, Unit* caster, AuraApplication* auraApp)
@@ -505,40 +540,12 @@ void Aura::_UnapplyForTarget(Unit* target, Unit* caster, AuraApplication* auraAp
     m_applications.erase(itr);
 
     m_removedApplications.push_back(auraApp);
+    HasRemovedApplications = true;
 
     // reset cooldown state for spells
+    // note: item based cooldowns and cooldown spell mods with charges ignored (unknown existed cases)
     if (m_spellInfo->IsCooldownStartedOnEvent() && !m_castItemGuid && caster)
-    {
-        if (caster->IsPlayer())
-        {
-            // note: item based cooldowns and cooldown spell mods with charges ignored (unknown existed cases)
-            caster->ToPlayer()->SendCooldownEvent(GetSpellInfo());
-        }
-        else
-        {
-            caster->ToCreature()->AddSpellCooldown(m_spellInfo->Id, 0, 0);
-
-            if (Unit* owner = caster->GetCharmerOrOwner())
-            {
-                if (Player* playerOwner = owner->ToPlayer())
-                {
-                    WorldPacket data(SMSG_COOLDOWN_EVENT, 4 + 8);
-                    data << uint32(m_spellInfo->Id);
-                    data << caster->GetGUID();
-                    playerOwner->SendDirectMessage(&data);
-                }
-            }
-        }
-    }
-
-    if (caster && caster->IsPlayer())
-    {
-        if (GetSpellInfo()->IsCooldownStartedOnEvent() && !m_castItemGuid)
-        {
-            // note: item based cooldowns and cooldown spell mods with charges ignored (unknown existed cases)
-            caster->ToPlayer()->SendCooldownEvent(GetSpellInfo());
-        }
-    }
+        caster->GetSpellHistory()->SendCooldownEvent(GetSpellInfo());
 }
 
 // removes aura from all targets
@@ -653,6 +660,9 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
                     }
                 }
             }
+            else if (IsPassive() && m_spellInfo->CasterAuraState && existing->first == GetOwner() &&
+                     !existing->first->HasAuraState(AuraStateType(m_spellInfo->CasterAuraState)))
+                keepEffectless = true;
 
             // needs readding - remove now, will be applied in next update cycle
             // (dbcs do not have auras which apply on same type of targets but have different radius, so this is not really needed)
@@ -823,39 +833,67 @@ void Aura::UpdateOwner(uint32 diff, WorldObject* owner)
         ABORT();
     }
 
-    Unit* caster = GetCaster();
+    Unit* caster = nullptr;
+    bool casterResolved = false;
+    auto resolveCaster = [this, &caster, &casterResolved]() -> Unit*
+    {
+        if (!casterResolved)
+        {
+            caster = GetCaster();
+            casterResolved = true;
+        }
+        return caster;
+    };
+
     // Apply spellmods for channeled auras
     // used for example when triggered spell of spell:10 is modded
     Spell* modSpell = nullptr;
     Player* modOwner = nullptr;
-    if (caster)
+    if (Channeled)
     {
-        modOwner = caster->GetSpellModOwner();
-        if (modOwner)
+        if (Unit* channelCaster = resolveCaster())
         {
-            modSpell = modOwner->FindCurrentSpellBySpellId(GetId());
-            if (modSpell)
-                modOwner->SetSpellModTakingSpell(modSpell, true);
+            modOwner = channelCaster->GetSpellModOwner();
+            if (modOwner)
+            {
+                modSpell = modOwner->FindCurrentSpellBySpellId(GetId());
+                if (modSpell)
+                    modOwner->SetSpellModTakingSpell(modSpell, true);
+            }
         }
     }
 
-    Update(diff, caster);
+    if (m_duration > 0)
+    {
+        Unit* updateCaster = (m_timeCla && m_timeCla <= int32(diff)) ? resolveCaster() : caster;
+        Update(diff, updateCaster);
+    }
 
     if (m_updateTargetMapInterval <= int32(diff))
-        UpdateTargetMap(caster);
+        UpdateTargetMap(resolveCaster());
     else
         m_updateTargetMapInterval -= diff;
 
-    // update aura effects
-    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-        if (m_effects[i])
-            m_effects[i]->Update(diff, caster);
+    // update periodic aura effects
+    if (PeriodicEffectMask)
+    {
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            if (PeriodicEffectMask & (uint8(1) << i))
+            {
+                AuraEffect* effect = m_effects[i];
+                Unit* effectCaster = effect->GetPeriodicTimer() <= int32(diff) ? resolveCaster() : caster;
+                effect->Update(diff, effectCaster);
+            }
+        }
+    }
 
     // remove spellmods after effects update
     if (modSpell)
         modOwner->SetSpellModTakingSpell(modSpell, false);
 
-    _DeleteRemovedApplications();
+    if (HasRemovedApplications)
+        _DeleteRemovedApplications();
 }
 
 void Aura::Update(uint32 diff, Unit* caster)
@@ -925,6 +963,12 @@ int32 Aura::CalcMaxDuration(Unit* caster) const
     // IsPermanent() checks max duration (which we are supposed to calculate here)
     if (maxDuration != -1 && modOwner)
         modOwner->ApplySpellMod(GetId(), SPELLMOD_DURATION, maxDuration);
+
+    if (maxDuration > 0 && caster
+        && (caster->HasDurationShorteningPeriodicHaste(m_spellInfo)
+            || m_spellInfo->HasAttribute(SPELL_ATTR5_SPELL_HASTE_AFFECTS_PERIODIC)))
+        maxDuration = int32(maxDuration * caster->GetFloatValue(UNIT_MOD_CAST_SPEED));
+
     return maxDuration;
 }
 
@@ -946,6 +990,8 @@ void Aura::RefreshDuration(bool withMods)
 
     if (!caster)
         return;
+
+    m_refreshTime = GameTime::GetGameTimeMS();
 
     if (withMods && caster)
     {
@@ -995,10 +1041,6 @@ void Aura::RefreshTimersWithMods()
 {
     Unit* caster = GetCaster();
     m_maxDuration = CalcMaxDuration();
-    if ((caster && caster->HasDurationShorteningPeriodicHaste(m_spellInfo)) || m_spellInfo->HasAttribute(SPELL_ATTR5_SPELL_HASTE_AFFECTS_PERIODIC))
-    {
-        m_maxDuration = int32(m_maxDuration * caster->GetFloatValue(UNIT_MOD_CAST_SPEED));
-    }
 
     // xinef: we should take ModSpellDuration into account, but none of the spells using this function is affected by contents of ModSpellDuration
     RefreshDuration();
@@ -1057,11 +1099,20 @@ bool Aura::ModCharges(int32 num, AuraRemoveMode removeMode)
 
 void Aura::SetStackAmount(uint8 stackAmount)
 {
+    uint8 const oldStackAmount = m_stackAmount;
     m_stackAmount = stackAmount;
     Unit* caster = GetCaster();
 
     if (!caster)
+    {
+        // can't recalc without the caster (its bonuses would be lost), so scale the current amount instead
+        if (oldStackAmount && oldStackAmount != stackAmount)
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (HasEffect(i))
+                    m_effects[i]->ChangeAmount(
+                        int32(int64(m_effects[i]->GetAmount()) * stackAmount / oldStackAmount), false, false);
         return;
+    }
 
     std::list<AuraApplication*> applications;
     GetApplicationList(applications);
@@ -1181,6 +1232,13 @@ bool Aura::CanBeSaved() const
         return false;
     }
 
+    // GameObject-cast auras have no caster guid (cleared in Aura::Create) and cannot
+    // be restored on login - do not save them
+    if (!GetCasterGUID())
+    {
+        return false;
+    }
+
     // Xinef: do not save channel auras
     if (GetSpellInfo()->IsChanneled())
     {
@@ -1204,7 +1262,12 @@ bool Aura::CanBeSaved() const
 
 bool Aura::CanBeSentToClient() const
 {
-    return !IsPassive() || GetSpellInfo()->HasAreaAuraEffect() || HasEffectType(SPELL_AURA_ABILITY_IGNORE_AURASTATE) ||
+    // retail sends passive auras that can proc or are area auras
+    if (!IsPassive() || GetSpellInfo()->ProcFlags || GetSpellInfo()->HasAreaAuraEffect())
+        return true;
+
+    // the client reads these passive aura types itself
+    return HasEffectType(SPELL_AURA_ABILITY_IGNORE_AURASTATE) || HasEffectType(SPELL_AURA_MOD_XP_QUEST_PCT) ||
            HasEffectType(SPELL_AURA_ASCENSION_IGNORE_MIN_RANGE);
 }
 
@@ -1445,7 +1508,7 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                         break;
                     case 60970: // Heroic Fury (remove Intercept cooldown)
                         if (target->IsPlayer())
-                            target->ToPlayer()->RemoveSpellCooldown(20252, true);
+                            target->ToPlayer()->GetSpellHistory()->ResetCooldown(20252, true);
                         break;
                 }
                 break;
@@ -1529,10 +1592,9 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                     // Druid T8 Restoration 4P Bonus
                     if (caster->GetAuraEffectDummy(64760))
                     {
-                        uint32 damage = GetEffect(0)->GetAmount();
-                        damage = target->SpellHealingBonusTaken(caster, GetSpellInfo(), damage, DOT);
-
-                        int32 basepoints0 = damage;
+                        // 50% of an unmodified tick: 64801's own heal adds spell power (0.188),
+                        // Empowered Rejuvenation and healing done/taken mods once
+                        int32 basepoints0 = CalculatePct(GetSpellInfo()->Effects[EFFECT_0].CalcValue(caster), 50);
                         caster->CastCustomSpell(target, 64801, &basepoints0, nullptr, nullptr, true, nullptr, GetEffect(0));
                     }
                 }
@@ -1788,15 +1850,15 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                         // check cooldown
                         if (caster->IsPlayer())
                         {
-                            if (caster->ToPlayer()->HasSpellCooldown(aura->GetId()))
+                            if (caster->GetSpellHistory()->HasCooldown(aura->GetId()))
                             {
                                 // This additional check is needed to add a minimal delay before cooldown in in effect
                                 // to allow all bubbles broken by a single damage source proc mana return
-                                if (caster->ToPlayer()->GetSpellCooldownDelay(aura->GetId()) <= 11500)
+                                if (caster->GetSpellHistory()->GetRemainingCooldown(aura->GetSpellInfo()) <= 11500)
                                     break;
                             }
                             else    // and add if needed
-                                caster->ToPlayer()->AddSpellCooldown(aura->GetId(), 0, 12 * IN_MILLISECONDS);
+                                caster->GetSpellHistory()->AddCooldown(aura->GetId(), 0, 12s);
                         }
 
                         // effect on caster
@@ -1856,10 +1918,10 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                         // Glyph of Guardian Spirit
                         if (AuraEffect* aurEff = player->GetAuraEffect(63231, 0))
                         {
-                            if (!player->HasSpellCooldown(47788))
+                            if (!player->GetSpellHistory()->HasCooldown(47788))
                                 break;
 
-                            player->AddSpellCooldown(GetSpellInfo()->Id, 0, aurEff->GetAmount()*IN_MILLISECONDS);
+                            player->GetSpellHistory()->AddCooldown(GetSpellInfo()->Id, 0, std::chrono::seconds(aurEff->GetAmount()));
 
                             WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
                             data << uint32(GetId());                  // Spell ID
@@ -2189,8 +2251,12 @@ bool Aura::CanStackWith(Aura const* existingAura) const
         // xinef: allow direct auras to stack if there is no passenger in this slot
         if (AuraEffect* aurEff = GetEffect(VehicleAura1 - 1))
             if (aurEff->GetAmount() > 0)
-                if (!veh->GetPassenger(aurEff->GetAmount() - 1))
+            {
+                // A slot that already seats the caster is that passenger's own: this aura re-states it.
+                Unit* seated = veh->GetPassenger(aurEff->GetAmount() - 1);
+                if (!seated || seated->GetGUID() == GetCasterGUID())
                     return true;
+            }
 
         if (!veh->GetAvailableSeatCount())
             return false;   // No empty seat available
@@ -2485,6 +2551,8 @@ void Aura::_DeleteRemovedApplications()
         delete m_removedApplications.front();
         m_removedApplications.pop_front();
     }
+
+    HasRemovedApplications = false;
 }
 
 void Aura::LoadScripts()
@@ -2790,22 +2858,6 @@ bool Aura::CallScriptCheckEffectProcHandlers(AuraEffect const* aurEff, AuraAppli
         for (; effItr != effEndItr; ++effItr)
             if (effItr->IsEffectAffected(m_spellInfo, aurEff->GetEffIndex()))
                 result &= effItr->Call(*scritr, aurEff, eventInfo);
-
-        (*scritr)->_FinishScriptCall();
-    }
-
-    return result;
-}
-
-bool Aura::CallScriptAfterCheckProcHandlers(AuraApplication const* aurApp, ProcEventInfo& eventInfo, bool isTriggeredAtSpellProcEvent)
-{
-    bool result = isTriggeredAtSpellProcEvent;
-    for (std::list<AuraScript*>::iterator scritr = m_loadedScripts.begin(); scritr != m_loadedScripts.end(); ++scritr)
-    {
-        (*scritr)->_PrepareScriptCall(AURA_SCRIPT_HOOK_AFTER_CHECK_PROC, aurApp);
-        std::list<AuraScript::AfterCheckProcHandler>::iterator hookItrEnd = (*scritr)->DoAfterCheckProc.end(), hookItr = (*scritr)->DoAfterCheckProc.begin();
-        for (; hookItr != hookItrEnd; ++hookItr)
-            result &= hookItr->Call(*scritr, eventInfo, isTriggeredAtSpellProcEvent);
 
         (*scritr)->_FinishScriptCall();
     }

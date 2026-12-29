@@ -60,8 +60,8 @@ protected:
     virtual bool _Validate(SpellInfo const* entry);
 
 public:
-    _SpellScript() : m_currentScriptState(SPELL_SCRIPT_STATE_NONE), m_scriptName(nullptr), m_scriptSpellId(0) {}
-    virtual ~_SpellScript() {}
+    _SpellScript();
+    virtual ~_SpellScript();
     virtual void _Register();
     virtual void _Unload();
     virtual void _Init(std::string const* scriptname, uint32 spellId);
@@ -295,6 +295,8 @@ public:
 
 #define PrepareSpellScript(CLASSNAME) SPELLSCRIPT_FUNCTION_TYPE_DEFINES(CLASSNAME) SPELLSCRIPT_FUNCTION_CAST_DEFINES(CLASSNAME)
 public:
+    SpellScript();
+    ~SpellScript() override;
     bool _Validate(SpellInfo const* entry) override;
     bool _Load(Spell* spell);
     void _InitHit();
@@ -306,6 +308,7 @@ public:
     bool IsInTargetHook() const;
     bool IsInHitPhase() const;
     bool IsInEffectHook() const;
+    bool IsAfterTargetSelectionPhase() const;
 private:
     Spell* m_spell;
     uint8 m_hitPreventEffectMask;
@@ -417,6 +420,12 @@ public:
     // returns: Item which was selected as an explicit spell target or nullptr if there's no target
     Item* GetExplTargetItem();
 
+    // methods usable only after spell targets have been fully selected:
+    // returns: number of units hit by the given effect
+    int32 GetUnitTargetCountForEffect(SpellEffIndex effect) const;
+    // returns: position of the unit in the list of units hit by the given effect, -1 when it is not part of that list
+    int32 GetUnitTargetIndexForEffect(ObjectGuid const& target, SpellEffIndex effect) const;
+
     // methods useable only during spell hit on target, or during spell launch on target:
     // returns: target of current effect if it was Unit otherwise nullptr
     Unit* GetHitUnit();
@@ -476,6 +485,9 @@ public:
     void Cancel(); // pussywizard
 
     void SetCustomCastResultMessage(SpellCustomErrors result);
+
+    // First extra value of the returned cast result, e.g. the item limit category of SPELL_FAILED_TOO_MANY_OF_ITEM
+    void SetCastResultParam(uint32 param);
 };
 
 // AuraScript interface - enum used for runtime checks of script function calls
@@ -501,7 +513,6 @@ enum AuraScriptHookType
     // Spell Proc Hooks
     AURA_SCRIPT_HOOK_CHECK_PROC,
     AURA_SCRIPT_HOOK_CHECK_EFFECT_PROC,
-    AURA_SCRIPT_HOOK_AFTER_CHECK_PROC,
     AURA_SCRIPT_HOOK_PREPARE_PROC,
     AURA_SCRIPT_HOOK_PROC,
     AURA_SCRIPT_HOOK_EFFECT_PROC,
@@ -533,7 +544,6 @@ public:
         typedef void(CLASSNAME::*AuraEffectSplitFnType)(AuraEffect*, DamageInfo &, uint32 &); \
         typedef bool(CLASSNAME::*AuraCheckProcFnType)(ProcEventInfo&); \
         typedef bool(CLASSNAME::*AuraCheckEffectProcFnType)(AuraEffect const*, ProcEventInfo&); \
-        typedef bool(CLASSNAME::*AuraAfterCheckProcFnType)(ProcEventInfo&, bool); \
         typedef void(CLASSNAME::*AuraProcFnType)(ProcEventInfo&); \
         typedef void(CLASSNAME::*AuraEffectProcFnType)(AuraEffect const*, ProcEventInfo&); \
 
@@ -651,14 +661,6 @@ public:
     private:
         AuraCheckEffectProcFnType _HandlerScript;
     };
-    class AfterCheckProcHandler
-    {
-    public:
-        AfterCheckProcHandler(AuraAfterCheckProcFnType handlerScript);
-        bool Call(AuraScript* auraScript, ProcEventInfo& eventInfo, bool isTriggeredAtSpellProcEvent);
-    private:
-        AuraAfterCheckProcFnType _HandlerScript;
-    };
     class AuraProcHandler
     {
     public:
@@ -690,15 +692,14 @@ public:
         class EffectSplitFunction : public AuraScript::EffectSplitHandler { public: EffectSplitFunction(AuraEffectSplitFnType _pEffectHandlerScript, uint8 _effIndex) : AuraScript::EffectSplitHandler((AuraScript::AuraEffectSplitFnType)_pEffectHandlerScript, _effIndex) {} }; \
         class CheckProcHandlerFunction : public AuraScript::CheckProcHandler { public: CheckProcHandlerFunction(AuraCheckProcFnType handlerScript) : AuraScript::CheckProcHandler((AuraScript::AuraCheckProcFnType)handlerScript) {} }; \
         class CheckEffectProcHandlerFunction : public AuraScript::CheckEffectProcHandler { public: CheckEffectProcHandlerFunction(AuraCheckEffectProcFnType handlerScript, uint8 effIndex, uint16 effName) : AuraScript::CheckEffectProcHandler((AuraScript::AuraCheckEffectProcFnType)handlerScript, effIndex, effName) {} }; \
-        class AfterCheckProcHandlerFunction : public AuraScript::AfterCheckProcHandler { public: AfterCheckProcHandlerFunction(AuraAfterCheckProcFnType handlerScript) : AuraScript::AfterCheckProcHandler((AuraScript::AuraAfterCheckProcFnType)handlerScript) {} }; \
         class AuraProcHandlerFunction : public AuraScript::AuraProcHandler { public: AuraProcHandlerFunction(AuraProcFnType handlerScript) : AuraScript::AuraProcHandler((AuraScript::AuraProcFnType)handlerScript) {} }; \
         class EffectProcHandlerFunction : public AuraScript::EffectProcHandler { public: EffectProcHandlerFunction(AuraEffectProcFnType effectHandlerScript, uint8 effIndex, uint16 effName) : AuraScript::EffectProcHandler((AuraScript::AuraEffectProcFnType)effectHandlerScript, effIndex, effName) {} }; \
 
 #define PrepareAuraScript(CLASSNAME) AURASCRIPT_FUNCTION_TYPE_DEFINES(CLASSNAME) AURASCRIPT_FUNCTION_CAST_DEFINES(CLASSNAME)
 
 public:
-    AuraScript() : _SpellScript(), m_aura(nullptr), m_auraApplication(nullptr), m_defaultActionPrevented(false)
-    {}
+    AuraScript();
+    ~AuraScript() override;
     bool _Validate(SpellInfo const* entry) override;
     bool _Load(Aura* aura);
     void _PrepareScriptCall(AuraScriptHookType hookType, AuraApplication const* aurApp = nullptr);
@@ -837,12 +838,6 @@ public:
     HookList<CheckEffectProcHandler> DoCheckEffectProc;
 #define AuraCheckEffectProcFn(F, I, N) CheckEffectProcHandlerFunction(&F, I, N)
 
-    // executed when aura checks if it can proc
-    // example: DoAfterCheckProc += AuraCheckProcFn(class::function);
-    // where function is: bool function (ProcEventInfo& eventInfo);
-    HookList<AfterCheckProcHandler> DoAfterCheckProc;
-#define AuraAfterCheckProcFn(F) AfterCheckProcHandlerFunction(&F)
-
     // executed before aura procs (possibility to prevent charge drop/cooldown)
     // example: DoPrepareProc += AuraProcFn(class::function);
     // where function is: void function (ProcEventInfo& eventInfo);
@@ -881,8 +876,10 @@ public:
 
     // returns guid of object which casted the aura (m_originalCaster of the Spell class)
     ObjectGuid GetCasterGUID() const;
-    // returns unit which casted the aura or nullptr if not avalible (caster logged out for example)
+    // returns object which casted the aura
     Unit* GetCaster() const;
+    // returns gameobject which casted the aura or nullptr if not available (caster logged out for example)
+    GameObject* GetGObjCaster() const;
     // returns object on which aura was casted, target for non-area auras, area aura source for area auras
     WorldObject* GetOwner() const;
     // returns owner if it's unit or unit derived object, nullptr otherwise (only for persistent area auras nullptr is returned)

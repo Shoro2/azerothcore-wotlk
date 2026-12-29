@@ -19,6 +19,7 @@
 #include "CellImpl.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GossipDef.h"
 #include "GridNotifiers.h"

@@ -21,9 +21,11 @@
 #include "CombatAI.h"
 #include "CreatureScript.h"
 #include "CreatureTextMgr.h"
+#include "DBCStores.h"
 #include "GameEventMgr.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PassiveAI.h"
 #include "Pet.h"
@@ -32,9 +34,12 @@
 #include "ScriptedGossip.h"
 #include "SmartAI.h"
 #include "SpellAuras.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
 #include "TaskScheduler.h"
 #include "WaypointMgr.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldState.h"
 #include "WorldStateDefines.h"
 
@@ -322,23 +327,39 @@ struct npc_training_dummy : NullCreatureAI
         if (!attacker || damageType == DOT)
             return;
 
-        _combatTimer[attacker->GetGUID()] = 5s;
+        RefreshCombatTimer(attacker);
+    }
 
-        // Pet attacks engage the owner via propagation without firing
-        // JustEnteredCombat here, so track the owner's timer too.
-        if (Unit* owner = attacker->GetCharmerOrOwner())
-            if (me->GetCombatManager().IsInCombatWith(owner))
-                _combatTimer[owner->GetGUID()] = 5s;
+    void SpellHit(Unit* caster, SpellInfo const* spellInfo) override
+    {
+        // Harmful spells without direct damage never reach the timer in DamageTaken
+        if (!caster || spellInfo->IsPositive())
+            return;
+
+        RefreshCombatTimer(caster);
     }
 
     void UpdateAI(uint32 diff) override
     {
         for (auto itr = _combatTimer.begin(); itr != _combatTimer.end();)
         {
-            itr->second -= Milliseconds(diff);
+            // The 5 seconds only start once the attacker stops channeling on the dummy
+            Unit* attacker = ObjectAccessor::GetUnit(*me, itr->first);
+            if (attacker && attacker->GetGuidValue(UNIT_FIELD_CHANNEL_OBJECT) == me->GetGUID())
+            {
+                itr->second = 5s;
+
+                // A pet's channel holds its owner too. Only update an existing timer: adding one could invalidate itr
+                if (Unit* owner = attacker->GetCharmerOrOwner())
+                    if (auto ownerItr = _combatTimer.find(owner->GetGUID()); ownerItr != _combatTimer.end())
+                        ownerItr->second = 5s;
+            }
+            else
+                itr->second -= Milliseconds(diff);
+
             if (itr->second <= 0s)
             {
-                // The attacker has not dealt any damage to the dummy for over 5 seconds. End combat.
+                // Nothing has refreshed the attacker's timer for 5 seconds. End combat.
                 auto const& pveRefs = me->GetCombatManager().GetPvECombatRefs();
                 auto it = pveRefs.find(itr->first);
                 if (it != pveRefs.end())
@@ -352,6 +373,17 @@ struct npc_training_dummy : NullCreatureAI
     }
 
 private:
+    void RefreshCombatTimer(Unit* attacker)
+    {
+        _combatTimer[attacker->GetGUID()] = 5s;
+
+        // Pet attacks engage the owner via propagation without firing
+        // JustEnteredCombat here, so track the owner's timer too.
+        if (Unit* owner = attacker->GetCharmerOrOwner())
+            if (me->GetCombatManager().IsInCombatWith(owner))
+                _combatTimer[owner->GetGUID()] = 5s;
+    }
+
     std::unordered_map<ObjectGuid, Milliseconds> _combatTimer;
 };
 
@@ -452,6 +484,7 @@ public:
         {
             SpawnAssoc = nullptr;
             SpawnedGUID.Clear();
+            SpawnedFactionTemplate = nullptr;
 
             // find the correct spawnhandling
             static uint32 entryCount = sizeof(spawnAssociations) / sizeof(SpawnAssociation);
@@ -477,11 +510,16 @@ public:
                     SpawnAssoc = nullptr;
                     return;
                 }
+
+                // guard posts and trip wires are of the neutral Ambient faction, so the reaction
+                // towards players is judged by the faction of the guard they summon
+                SpawnedFactionTemplate = sFactionTemplateStore.LookupEntry(spawnedTemplate->faction);
             }
         }
 
         SpawnAssociation* SpawnAssoc;
         ObjectGuid SpawnedGUID;
+        FactionTemplateEntry const* SpawnedFactionTemplate;
 
         void Reset() override {}
 
@@ -522,6 +560,12 @@ public:
 
                 // airforce guards only spawn for players
                 if (!playerTarget)
+                    return;
+
+                // only mark and attack players the summoned guard is hostile to, e.g. players
+                // merely Unfriendly with Sporeggar are attackable but must not be aggroed
+                if (SpawnedFactionTemplate && !playerTarget->IsHostileTo(me)
+                        && me->GetFactionReactionTo(SpawnedFactionTemplate, playerTarget) > REP_HOSTILE)
                     return;
 
                 Creature* lastSpawnedGuard = !SpawnedGUID ? nullptr : GetSummonedGuard();
@@ -590,102 +634,6 @@ public:
     CreatureAI* GetAI(Creature* creature) const override
     {
         return new npc_air_force_botsAI(creature);
-    }
-};
-
-/*########
-# npc_chicken_cluck
-#########*/
-
-enum ChickenCluck
-{
-    EMOTE_HELLO         = 0,
-    EMOTE_CLUCK_TEXT    = 2,
-
-    QUEST_CLUCK         = 3861
-};
-
-class npc_chicken_cluck : public CreatureScript
-{
-public:
-    npc_chicken_cluck() : CreatureScript("npc_chicken_cluck") { }
-
-    struct npc_chicken_cluckAI : public ScriptedAI
-    {
-        npc_chicken_cluckAI(Creature* creature) : ScriptedAI(creature) { }
-
-        uint32 ResetFlagTimer;
-
-        void Reset() override
-        {
-            ResetFlagTimer = 120000;
-            me->SetFaction(FACTION_PREY);
-            me->RemoveNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
-        }
-
-        void JustEngagedWith(Unit* /*who*/) override { }
-
-        void UpdateAI(uint32 diff) override
-        {
-            // Reset flags after a certain time has passed so that the next player has to start the 'event' again
-            if (me->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
-            {
-                if (ResetFlagTimer <= diff)
-                {
-                    EnterEvadeMode();
-                    return;
-                }
-                else
-                    ResetFlagTimer -= diff;
-            }
-
-            if (UpdateVictim())
-                DoMeleeAttackIfReady();
-        }
-
-        void ReceiveEmote(Player* player, uint32 emote) override
-        {
-            switch (emote)
-            {
-                case TEXT_EMOTE_CHICKEN:
-                    if (player->GetQuestStatus(QUEST_CLUCK) == QUEST_STATUS_NONE && rand() % 30 == 1)
-                    {
-                        me->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
-                        me->SetFaction(FACTION_FRIENDLY);
-                        Talk(EMOTE_HELLO);
-                    }
-                    break;
-                case TEXT_EMOTE_CHEER:
-                    if (player->GetQuestStatus(QUEST_CLUCK) == QUEST_STATUS_COMPLETE)
-                    {
-                        me->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
-                        me->SetFaction(FACTION_FRIENDLY);
-                        Talk(EMOTE_CLUCK_TEXT);
-                    }
-                    break;
-            }
-        }
-    };
-
-    CreatureAI* GetAI(Creature* creature) const override
-    {
-        return new npc_chicken_cluckAI(creature);
-    }
-
-    bool OnQuestAccept(Player* /*player*/, Creature* creature, Quest const* quest) override
-    {
-        if (quest->GetQuestId() == QUEST_CLUCK)
-            CAST_AI(npc_chicken_cluck::npc_chicken_cluckAI, creature->AI())->Reset();
-
-        return true;
-    }
-
-    bool OnQuestComplete(Player* /*player*/, Creature* creature, Quest const* quest) override
-    {
-        if (quest->GetQuestId() == QUEST_CLUCK)
-            CAST_AI(npc_chicken_cluck::npc_chicken_cluckAI, creature->AI())->Reset();
-
-        return true;
     }
 };
 
@@ -1500,14 +1448,14 @@ public:
         if (creature->IsQuestGiver())
             player->PrepareQuestMenu(creature->GetGUID());
 
-        if (player->HasSpellCooldown(SPELL_INT) ||
-            player->HasSpellCooldown(SPELL_ARM) ||
-            player->HasSpellCooldown(SPELL_DMG) ||
-            player->HasSpellCooldown(SPELL_RES) ||
-            player->HasSpellCooldown(SPELL_STR) ||
-            player->HasSpellCooldown(SPELL_AGI) ||
-            player->HasSpellCooldown(SPELL_STM) ||
-            player->HasSpellCooldown(SPELL_SPI))
+        if (player->GetSpellHistory()->HasCooldown(SPELL_INT) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_ARM) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_DMG) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_RES) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_STR) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_AGI) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_STM) ||
+            player->GetSpellHistory()->HasCooldown(SPELL_SPI))
             {
                 SendGossipMenuFor(player, player->GetGossipTextId(creature), creature->GetGUID());
             }
@@ -1576,42 +1524,42 @@ public:
                 break;
             case GOSSIP_SENDER_MAIN + 1:
                 creature->CastSpell(player, SPELL_DMG, false);
-                player->AddSpellCooldown(SPELL_DMG, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_DMG, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 2:
                 creature->CastSpell(player, SPELL_RES, false);
-                player->AddSpellCooldown(SPELL_RES, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_RES, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 3:
                 creature->CastSpell(player, SPELL_ARM, false);
-                player->AddSpellCooldown(SPELL_ARM, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_ARM, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 4:
                 creature->CastSpell(player, SPELL_SPI, false);
-                player->AddSpellCooldown(SPELL_SPI, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_SPI, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 5:
                 creature->CastSpell(player, SPELL_INT, false);
-                player->AddSpellCooldown(SPELL_INT, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_INT, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 6:
                 creature->CastSpell(player, SPELL_STM, false);
-                player->AddSpellCooldown(SPELL_STM, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_STM, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 7:
                 creature->CastSpell(player, SPELL_STR, false);
-                player->AddSpellCooldown(SPELL_STR, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_STR, 0, 2h);
                 SendAction(player, creature, action);
                 break;
             case GOSSIP_SENDER_MAIN + 8:
                 creature->CastSpell(player, SPELL_AGI, false);
-                player->AddSpellCooldown(SPELL_AGI, 0, 2 * HOUR * IN_MILLISECONDS);
+                player->GetSpellHistory()->AddCooldown(SPELL_AGI, 0, 2h);
                 SendAction(player, creature, action);
                 break;
         }
@@ -2696,7 +2644,6 @@ void AddSC_npcs_special()
     RegisterCreatureAI(npc_training_dummy);
     new npc_venomhide_hatchling();
     new npc_air_force_bots();
-    new npc_chicken_cluck();
     new npc_dancing_flames();
     new npc_doctor();
     new npc_injured_patient();

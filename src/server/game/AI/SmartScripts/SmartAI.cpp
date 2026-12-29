@@ -23,10 +23,12 @@
 #include "Group.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
-#include "ScriptedCreature.h"
 #include "ScriptMgr.h"
+#include "ScriptedCreature.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "Vehicle.h"
+#include "WaypointMgr.h"
 
 SmartAI::SmartAI(Creature* c) : CreatureAI(c)
 {
@@ -286,7 +288,8 @@ bool SmartAI::LoadPath(uint32 entry, PathSource pathSource)
         }
         case PathSource::WAYPOINT_MGR:
         {
-            mWayPoints = sWaypointMgr->GetPath(entry);
+            _sharedWayPoints = sWaypointMgr->GetSharedPath(entry);
+            mWayPoints = _sharedWayPoints.get();
             if (!mWayPoints)
             {
                 GetScript()->SetPathId(0);
@@ -566,6 +569,10 @@ void SmartAI::CheckConditions(const uint32 diff)
 
 void SmartAI::UpdateAI(uint32 diff)
 {
+    // The charm AI got the uncharm call; resync once this AI is restored
+    if (mIsCharmed && !me->IsCharmed())
+        OnCharmed(false);
+
     if (!me->IsAlive())
     {
         if (IsEngaged())
@@ -774,7 +781,7 @@ void SmartAI::EnterEvadeMode(EvadeReason why)
     else if (mFollowGuid)
     {
         if (Unit* target = ObjectAccessor::GetUnit(*me, mFollowGuid))
-            me->GetMotionMaster()->MoveFollow(target, mFollowDist, mFollowAngle);
+            MoveToFollowTarget(target);
         me->ClearUnitState(UNIT_STATE_EVADE);
 
         // xinef: do not forget to reset scripts as we wont call reached home
@@ -861,6 +868,8 @@ bool SmartAI::AssistPlayerInCombatAgainst(Unit* who)
 
 void SmartAI::JustRespawned()
 {
+    // A charm that ended with the death left this set; there is no uncharm handling to run after respawn
+    mIsCharmed = false;
     mDespawnTime = 0;
     mDespawnState = 0;
     mEscortState = SMART_ESCORT_NONE;
@@ -869,7 +878,6 @@ void SmartAI::JustRespawned()
         me->RestoreFaction();
     mJustReset = true;
     JustReachedHome();
-    GetScript()->ProcessEventsFor(SMART_EVENT_RESPAWN);
     mFollowGuid.Clear();//do not reset follower on Reset(), we need it after combat evade
     mFollowDist = 0;
     mFollowAngle = 0;
@@ -879,6 +887,7 @@ void SmartAI::JustRespawned()
     mFollowCreditType = 0;
     mFollowArrivedAlive = true;
     aiDataSet.clear();
+    GetScript()->ProcessEventsFor(SMART_EVENT_RESPAWN);
 }
 
 void SmartAI::JustReachedHome()
@@ -891,6 +900,12 @@ void SmartAI::JustReachedHome()
 
         if (!UpdateVictim() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE && me->GetWaypointPath())
             me->GetMotionMaster()->MoveWaypoint(me->GetWaypointPath(), true);
+    }
+
+    if (_mainSpellId)
+    {
+        SetMainSpell(_mainSpellId);
+        SetCombatMovement(true, false);
     }
 
     mJustReset = false;
@@ -1016,7 +1031,7 @@ void SmartAI::DamageDealt(Unit* doneTo, uint32& damage, DamageEffectType /*damag
 
 void SmartAI::SummonedCreatureDespawn(Creature* unit)
 {
-    GetScript()->ProcessEventsFor(SMART_EVENT_SUMMON_DESPAWNED, unit);
+    GetScript()->ProcessEventsFor(SMART_EVENT_SUMMON_DESPAWNED, unit, unit->GetEntry());
     GetScript()->RemoveCreatureSummon(unit->GetGUID());
 }
 
@@ -1038,23 +1053,43 @@ void SmartAI::InitializeAI()
 {
     GetScript()->OnInitialize(me);
 
+    auto getSpellAndFlags = [](SmartScriptHolder const& event, uint32& spellId, uint32& flags) -> bool
+    {
+        if (event.GetActionType() == SMART_ACTION_CAST)
+        {
+            spellId = event.action.cast.spell;
+            flags = event.action.cast.castFlags;
+            return true;
+        }
+        else if (event.GetActionType() == SMART_ACTION_CUSTOM_CAST)
+        {
+            spellId = event.action.castCustom.spell;
+            flags = event.action.castCustom.flags;
+            return true;
+        }
+        return false;
+    };
+
     for (SmartScriptHolder const& event : GetScript()->GetEvents())
     {
-        if (event.GetActionType() != SMART_ACTION_CAST)
+        uint32 spellId = 0;
+        uint32 flags = 0;
+        if (!getSpellAndFlags(event, spellId, flags))
             continue;
 
-        if (!(event.action.cast.castFlags & SMARTCAST_MAIN_SPELL))
+        if (!(flags & SMARTCAST_MAIN_SPELL))
             continue;
 
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(event.action.cast.spell);
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
         if (spellInfo && spellInfo->IsPositive())
         {
-            LOG_WARN("scripts.ai", "SmartAI: Creature {} has SMARTCAST_MAIN_SPELL on positive spell {} - positive spells should not be used as main spell",
-                me->GetEntry(), event.action.cast.spell);
+            LOG_WARN("scripts.ai",
+                "SmartAI: Creature {} has SMARTCAST_MAIN_SPELL on positive spell {} - "
+                "positive spells should not be used as main spell", me->GetEntry(), spellId);
             continue;
         }
 
-        SetMainSpell(event.action.cast.spell);
+        SetMainSpell(spellId);
         break;
     }
 
@@ -1063,18 +1098,20 @@ void SmartAI::InitializeAI()
     {
         for (SmartScriptHolder const& event : GetScript()->GetEvents())
         {
-            if (event.GetActionType() != SMART_ACTION_CAST)
+            uint32 spellId = 0;
+            uint32 flags = 0;
+            if (!getSpellAndFlags(event, spellId, flags))
                 continue;
 
-            if (!(event.action.cast.castFlags & SMARTCAST_COMBAT_MOVE))
+            if (!(flags & SMARTCAST_COMBAT_MOVE))
                 continue;
 
             // Don't use positive (healing/buff) spells to determine attack distance
-            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(event.action.cast.spell);
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
             if (spellInfo && spellInfo->IsPositive())
                 continue;
 
-            SetMainSpell(event.action.cast.spell);
+            SetMainSpell(spellId);
             break;
         }
     }
@@ -1087,7 +1124,7 @@ void SmartAI::InitializeAI()
     }
 }
 
-void SmartAI::OnCharmed(bool /* apply */)
+void SmartAI::OnCharmed(bool apply)
 {
     bool const charmed = me->IsCharmed();
     if (charmed) // do this before we change charmed state, as charmed state might prevent these things from processing
@@ -1119,6 +1156,11 @@ void SmartAI::OnCharmed(bool /* apply */)
     }
 
     GetScript()->ProcessEventsFor(SMART_EVENT_CHARMED, nullptr, 0, 0, charmed);
+
+    // Scripts without WHILE_CHARMED events hand control to PetAI/PossessedAI while charmed.
+    // Vehicles keep SmartAI: the uncharm on passenger exit would otherwise skip their PASSENGER_REMOVED events.
+    if (charmed && !me->IsVehicle() && !GetScript()->HasAnyEventWithFlag(SMART_EVENT_FLAG_WHILE_CHARMED))
+        CreatureAI::OnCharmed(apply);
 }
 
 void SmartAI::DoAction(int32 param)
@@ -1216,7 +1258,7 @@ void SmartAI::SetCombatMovement(bool on, bool stopOrStartMovement)
         if (!me->IsCrowdControlled())
         {
             if (on)
-                me->GetMotionMaster()->MoveChase(me->GetVictim());
+                me->GetMotionMaster()->MoveChase(me->GetVictim(), _currentRangeMode ? _attackDistance : 0.0f);
             else if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
                 me->StopMoving();
         }
@@ -1230,7 +1272,9 @@ void SmartAI::SetCurrentRangeMode(bool on, float range)
 
     if (Unit* victim = me->GetVictim())
     {
-        me->GetMotionMaster()->MoveChase(victim, _attackDistance);
+        if (me->IsCombatMovementAllowed() && !me->HasUnitState(UNIT_STATE_NO_COMBAT_MOVEMENT)
+            && !me->IsMovementPreventedByCasting())
+            me->GetMotionMaster()->MoveChase(victim, _attackDistance);
 
         if (!on && mCanAutoAttack && !me->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
             me->Attack(victim, true);
@@ -1281,7 +1325,19 @@ void SmartAI::SetFollow(Unit* target, float dist, float angle, uint32 credit, ui
     mFollowArrivedEntry = end;
     mFollowArrivedAlive = !aliveState; // negate - 0 is alive
     mFollowCreditType = creditType;
-    me->GetMotionMaster()->MoveFollow(target, mFollowDist, mFollowAngle, MOTION_SLOT_ACTIVE, true, false);
+    MoveToFollowTarget(target);
+}
+
+void SmartAI::MoveToFollowTarget(Unit* target)
+{
+    // A creature the server moves is followed like a formation leader: keep its pace and catch up when behind.
+    // Formation distances don't count the follower's own size, so add it to keep the follow distance.
+    // A player, or a creature a player drives, possesses or charms, is followed at the follower's own speed:
+    // players and the creatures they drive or possess move without server splines.
+    if (target->IsCreature() && !target->GetCharmerGUID().IsPlayer())
+        me->GetMotionMaster()->MoveFormation(target, mFollowDist + me->GetCombatReach(), mFollowAngle, 0, 0, MOTION_SLOT_ACTIVE);
+    else
+        me->GetMotionMaster()->MoveFollow(target, mFollowDist, mFollowAngle, MOTION_SLOT_ACTIVE, true, false);
 }
 
 void SmartAI::StopFollow(bool complete)
@@ -1377,13 +1433,29 @@ void SmartAI::DistancingEnded()
 
 bool SmartAI::IsMainSpellPrevented(SpellInfo const* spellInfo) const
 {
-    if (me->HasSpellCooldown(spellInfo->Id))
+    if (me->HasSpellHistory() && me->GetSpellHistory()->IsSchoolLocked(spellInfo->GetSchoolMask()))
         return true;
 
     if (spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE && me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED))
         return true;
+
     if (spellInfo->PreventionType == SPELL_PREVENTION_TYPE_PACIFY && me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PACIFIED))
         return true;
+
+    int32 powerCost = spellInfo->CalcPowerCost(me, spellInfo->GetSchoolMask());
+    if (spellInfo->PowerType == POWER_HEALTH)
+    {
+        if ((int32)me->GetHealth() <= powerCost)
+            return true;
+    }
+    else
+    {
+        Powers power = (spellInfo->PowerType < MAX_POWERS)
+            ? Powers(spellInfo->PowerType)
+            : me->getPowerType();
+        if ((int32)me->GetPower(power) < powerCost)
+            return true;
+    }
 
     return false;
 }
@@ -1391,9 +1463,19 @@ bool SmartAI::IsMainSpellPrevented(SpellInfo const* spellInfo) const
 void SmartAI::OnSpellFailed(SpellInfo const* spell)
 {
     CreatureAI::OnSpellFailed(spell);
+
+    // If another cast or channel is still active, do not resume combat movement
+    if (me->IsMovementPreventedByCasting())
+        return;
+
     if (_mainSpellId == spell->Id)
+    {
         if (_currentRangeMode && IsMainSpellPrevented(spell))
-            SetCurrentRangeMode(false);
+        {
+            SetCombatMovement(true, false);
+            SetCurrentRangeMode(false, 0.f);
+        }
+    }
 }
 
 void SmartGameObjectAI::SummonedCreatureDies(Creature* summon, Unit* /*killer*/)

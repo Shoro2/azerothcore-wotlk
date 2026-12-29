@@ -229,7 +229,7 @@ public:
     void MoveTargetedHome(bool walk = false);
     void MoveRandom(float wanderDistance = 0.0f);
     void MoveFollow(Unit* target, float dist, float angle, MovementSlot slot = MOTION_SLOT_ACTIVE, bool inheritWalkState = true, bool inheritSpeed = true);
-    void MoveFormation(Unit* leader, float dist, float angle, uint32 point1, uint32 point2);
+    void MoveFormation(Unit* leader, float dist, float angle, uint32 point1, uint32 point2, MovementSlot slot = MOTION_SLOT_IDLE);
     void MoveChase(Unit* target, std::optional<ChaseRange> dist = {}, std::optional<ChaseAngle> angle = {});
     void MoveChase(Unit* target, float dist, float angle) { MoveChase(target, ChaseRange(dist), ChaseAngle(angle)); }
     void MoveChase(Unit* target, float dist) { MoveChase(target, ChaseRange(dist)); }
@@ -259,6 +259,8 @@ public:
     void MoveJump(float x, float y, float z, float speedXY, float speedZ, uint32 id = 0, Unit const* target = nullptr,
         std::optional<float> finalOrientation = std::nullopt);
     void MoveJumpFixedFacing(float x, float y, float z, float speedXY, float speedZ, uint32 id = 0);
+    void MoveCirclePath(float x, float y, float z, float radius, bool clockwise, uint8 stepCount,
+        ForcedMovement forcedMovement = FORCED_MOVEMENT_NONE, float speed = 0.0f);
     void MoveFall(uint32 id = 0, bool addFlagForNPC = false);
 
     void MoveSeekAssistance(float x, float y, float z);

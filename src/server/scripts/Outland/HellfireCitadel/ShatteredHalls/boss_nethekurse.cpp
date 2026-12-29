@@ -17,11 +17,12 @@
 
 #include "AreaTriggerScript.h"
 #include "CreatureScript.h"
+#include "GameObject.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
-#include "SpellScriptLoader.h"
 #include "shattered_halls.h"
 #include "SpellScript.h"
+#include "SpellScriptLoader.h"
 
 enum Texts
 {
@@ -192,7 +193,7 @@ struct boss_grand_warlock_nethekurse : public BossAI
             return;
         }
 
-        _JustEngagedWith();
+        _JustEngagedWith(who);
         DoAction(ACTION_CANCEL_INTRO);
 
         scheduler.CancelAll();

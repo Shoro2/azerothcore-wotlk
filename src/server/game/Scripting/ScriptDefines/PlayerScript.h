@@ -18,9 +18,9 @@
 #ifndef SCRIPT_OBJECT_PLAYER_SCRIPT_H_
 #define SCRIPT_OBJECT_PLAYER_SCRIPT_H_
 
+#include "DBCStructure.h"
 #include "ScriptObject.h"
 #include "SharedDefines.h"
-#include "DBCStructure.h"
 #include <vector>
 
 // TODO to remove
@@ -78,6 +78,7 @@ enum PlayerHook
     PLAYERHOOK_ON_CHAT_WITH_GROUP,
     PLAYERHOOK_ON_CHAT_WITH_GUILD,
     PLAYERHOOK_ON_CHAT_WITH_CHANNEL,
+    PLAYERHOOK_CAN_SPEAK_UNLEARNED_LANGUAGE,
     PLAYERHOOK_ON_EMOTE,
     PLAYERHOOK_ON_TEXT_EMOTE,
     PLAYERHOOK_ON_SPELL_CAST,
@@ -255,6 +256,8 @@ enum PlayerHook
     PLAYERHOOK_ON_REFRESH_QUEST_GIVER,
     PLAYERHOOK_ON_ADD_ITEM_BY_COMMAND,
     PLAYERHOOK_ON_CAN_REPLACE_STRONGER_OWN_BUFF,
+    PLAYERHOOK_ON_GET_QUEST_MIN_LEVEL,
+    PLAYERHOOK_CAN_ROLL_NEED,
     PLAYERHOOK_END
 };
 
@@ -359,6 +362,10 @@ public:
 
     // The following methods are called when a player sends a chat message.
     virtual void OnPlayerBeforeSendChatMessage(Player* /*player*/, uint32& /*type*/, uint32& /*lang*/, std::string& /*msg*/) { }
+
+    // Called when a player sends a chat message in a language they have not learned.
+    // Return true to let them speak it, e.g. a language a script shows their client as known.
+    [[nodiscard]] virtual bool OnPlayerCanSpeakUnlearnedLanguage(Player* /*player*/, uint32 /*type*/, uint32 /*lang*/) { return false; }
 
     // Both of the below are called on emote opcodes.
     virtual void OnPlayerEmote(Player* /*player*/, uint32 /*emote*/) { }
@@ -1066,6 +1073,35 @@ public:
      * @return true when a script refreshed the quest giver window and the core must keep it open
      */
     [[nodiscard]] virtual bool OnPlayerRefreshQuestGiver(Player* /*player*/, Object* /*questGiver*/, Quest const* /*quest*/) { return false; }
+
+    /**
+     * @brief This hook is called when the minimum level of a quest is checked for a player, and can change it.
+     *
+     * It is used both when the player takes the quest (Player::SatisfyQuestLevel) and when a quest giver decides
+     * whether to offer it (Player::CanSeeStartQuest).
+     *
+     * @param player Contains information about the Player
+     * @param quest Contains information about the Quest
+     * @param minLevel The quest's minimum level (Quest::GetMinLevel), to raise or lower for this player
+     */
+    virtual void OnPlayerGetQuestMinLevel(Player const* /*player*/, Quest const* /*quest*/, uint32& /*minLevel*/) {}
+
+    /**
+     * @brief This hook is called when a Group Loot or Need Before Greed roll starts, for each player who can
+     *        roll on the item. Not called for quest loot (Loot::quest_items).
+     *
+     * Returning false greys out the Need button for that player and rejects a Need vote from them;
+     * Greed, Disenchant and Pass stay available. Not called for players who auto-pass, nor for players
+     * whose Need the Need Before Greed check (Player::CanRollNeedForItem) has already blocked.
+     *
+     * @param player Contains information about the Player
+     * @param proto The template of the rolled item
+     * @param item The rolled loot item, with its random property or suffix
+     * @param source The looted creature or gameobject
+     *
+     * @return False to block Need for this player
+     */
+    [[nodiscard]] virtual bool OnPlayerCanRollNeed(Player const* /*player*/, ItemTemplate const* /*proto*/, LootItem const& /*item*/, WorldObject const* /*source*/) { return true; }
 };
 
 #endif

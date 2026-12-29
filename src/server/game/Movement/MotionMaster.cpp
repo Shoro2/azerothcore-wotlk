@@ -31,10 +31,10 @@
 #include "Player.h"
 #include "PointMovementGenerator.h"
 #include "RandomMovementGenerator.h"
+#include "SmartScriptMgr.h"
 #include "TargetedMovementGenerator.h"
 #include "WaypointMgr.h"
 #include "WaypointMovementGenerator.h"
-#include "SmartScriptMgr.h"
 
 inline MovementGenerator* GetIdleMovementGenerator()
 {
@@ -435,8 +435,13 @@ void MotionMaster::MoveCircleTarget(Unit* target)
         return;
     }
 
+    // The attack point sits on the target's ground; hovering units keep their hover height
+    float z = pos.GetPositionZ();
+    if (_owner->IsHovering())
+        _owner->UpdateAllowedPositionZ(pos.GetPositionX(), pos.GetPositionY(), z);
+
     Movement::MoveSplineInit init(_owner);
-    init.MoveTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), false);
+    init.MoveTo(pos.GetPositionX(), pos.GetPositionY(), z, false);
     init.SetWalk(true);
     init.SetFacing(target);
     init.Launch();
@@ -468,7 +473,7 @@ void MotionMaster::MoveFollow(Unit* target, float dist, float angle, MovementSlo
     }
 }
 
-void MotionMaster::MoveFormation(Unit* leader, float dist, float angle, uint32 point1, uint32 point2)
+void MotionMaster::MoveFormation(Unit* leader, float dist, float angle, uint32 point1, uint32 point2, MovementSlot slot)
 {
     if (!leader || leader == _owner || _owner->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE))
         return;
@@ -476,7 +481,7 @@ void MotionMaster::MoveFormation(Unit* leader, float dist, float angle, uint32 p
     if (!_owner->IsCreature())
         return;
 
-    Mutate(new FormationMovementGenerator(leader, dist, angle, point1, point2), MOTION_SLOT_IDLE);
+    Mutate(new FormationMovementGenerator(leader, dist, angle, point1, point2), slot);
 }
 
 /**
@@ -716,6 +721,97 @@ void MotionMaster::MoveJumpFixedFacing(float x, float y, float z, float speedXY,
     init.SetVelocity(speedXY);
 
     Mutate(new EffectMovementGenerator(init, id), MOTION_SLOT_CONTROLLED);
+}
+
+/**
+ * @brief Makes the unit travel a closed, cyclic path around (x, y, z).
+ *
+ * The unit's position is the leg into the cycle, dropped after the first lap; the circle starts
+ * just past the unit's bearing from the centre. Flight state decides whether z pins to the
+ * argument or follows the terrain, raised by the unit's hover height, and which speed is used;
+ * forcedMovement overrides the walk/run choice, and FORCED_MOVEMENT_FLY flies a unit that is not
+ * fly-flagged.
+ *
+ * @param stepCount Number of points the circle is built from, must be at least 2: a lower count
+ *                  leaves no circle to cycle through, and a cyclic spline entered from a
+ *                  two-point path would read past its end. The unit is then left idle.
+ * @param speed     Fixed velocity; 0.0f keeps the speed the movement flags select.
+ */
+void MotionMaster::MoveCirclePath(float x, float y, float z, float radius, bool clockwise, uint8 stepCount,
+    ForcedMovement forcedMovement, float speed)
+{
+    if (stepCount < 2)
+    {
+        LOG_ERROR("movement.motionmaster", "MotionMaster::MoveCirclePath: stepCount {} for unit ({}), no path launched",
+            stepCount, _owner->GetGUID().ToString());
+        return;
+    }
+
+    // FORCED_MOVEMENT_FLY flies units that are not fly-flagged, so z and the spline flags have to
+    // key off the same value.
+    bool const flying = _owner->IsFlying() || forcedMovement == FORCED_MOVEMENT_FLY;
+
+    float step = 2 * float(M_PI) / stepCount * (clockwise ? -1.0f : 1.0f);
+    Position const pos = { x, y, z, 0.0f };
+    // The client drops a first circle point within 1/36 yd of the unit and would loop one point less
+    // than the server, so the circle starts 0.1 yd past the unit's bearing. Every lap keeps the first
+    // lap's duration, leg into the cycle included, so that leg has to stay short.
+    float const lead = radius > 0.0f ? std::min(0.1f / radius, std::fabs(step) / 2) : 0.0f;
+    float angle = pos.GetAngle(_owner->GetPositionX(), _owner->GetPositionY()) + std::copysign(lead, step);
+
+    Movement::MoveSplineInit init(_owner);
+
+    // add the owner's current position as starting point as it gets removed after entering the cycle
+    init.Path().push_back(G3D::Vector3(_owner->GetPositionX(), _owner->GetPositionY(), _owner->GetPositionZ()));
+
+    for (uint8 i = 0; i < stepCount; angle += step, ++i)
+    {
+        G3D::Vector3 point;
+        point.x = x + radius * cosf(angle);
+        point.y = y + radius * sinf(angle);
+
+        if (flying)
+            point.z = z;
+        else
+        {
+            point.z = _owner->GetMapHeight(point.x, point.y, z);
+
+            if (point.z <= INVALID_HEIGHT)
+            {
+                LOG_ERROR("movement.motionmaster",
+                    "MotionMaster::MoveCirclePath: no ground below ({}, {}) for unit ({}), no path launched",
+                    point.x, point.y, _owner->GetGUID().ToString());
+                return;
+            }
+
+            point.z += _owner->GetHoverHeight();
+        }
+
+        init.Path().push_back(point);
+    }
+
+    if (flying)
+    {
+        init.SetFly();
+        init.SetCyclic();
+        init.SetAnimation(AnimTier::Fly);
+    }
+    else
+    {
+        init.SetWalk(true);
+        init.SetSmooth();
+        init.SetCyclic();
+    }
+
+    if (forcedMovement == FORCED_MOVEMENT_WALK)
+        init.SetWalk(true);
+    else if (forcedMovement == FORCED_MOVEMENT_RUN)
+        init.SetWalk(false);
+
+    if (speed > 0.0f)
+        init.SetVelocity(speed);
+
+    init.Launch();
 }
 
 /**

@@ -17,18 +17,46 @@
 
 #include "Corpse.h"
 #include "Creature.h"
+#include "DatabaseEnv.h"
 #include "GameObject.h"
 #include "Group.h"
+#include "ItemRecovery.h"
 #include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "Object.h"
 #include "ObjectAccessor.h"
+#include "ObjectDefines.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "World.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
+
+namespace
+{
+constexpr uint32 SPELL_REMOVE_INSIGNIA = 22027;
+
+// Remove Insignia opens the loot of a corpse, so the loot can be taken from everywhere the spell can be used
+bool IsWithinCorpseLootRange(Player const* player, Corpse const* corpse)
+{
+    SpellInfo const* removeInsignia = sSpellMgr->GetSpellInfo(SPELL_REMOVE_INSIGNIA);
+    if (!removeInsignia)
+        return player->IsWithinDistInMap(corpse, INTERACTION_DISTANCE);
+
+    // the tolerance and the leeway of Spell::CheckRange
+    float range = removeInsignia->GetMaxRange(false);
+    range += std::min(3.0f, range * 0.1f) + LEEWAY_BONUS_RANGE;
+
+    // the spell uses the reach of the dead player, the corpse itself is smaller
+    return player->IsWithinDistInMap(corpse, range + DEFAULT_COMBAT_REACH, true, true, false);
+}
+} // namespace
 
 void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recvData)
 {
@@ -79,7 +107,7 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recvData)
     else if (lguid.IsCorpse())
     {
         Corpse* bones = ObjectAccessor::GetCorpse(*player, lguid);
-        if (!bones)
+        if (!bones || !IsWithinCorpseLootRange(player, bones))
         {
             player->SendLootRelease(lguid);
             return;
@@ -92,6 +120,7 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recvData)
         Creature* creature = GetPlayer()->GetMap()->GetCreature(lguid);
 
         bool lootAllowed = creature && creature->IsAlive() == (creature->loot.loot_type == LOOT_PICKPOCKETING);
+        lootAllowed = lootAllowed && creature->loot.HasLooter(player->GetGUID());
         if (!lootAllowed || !creature->IsWithinDistInMap(_player, INTERACTION_DISTANCE))
         {
             player->SendLootError(lguid, lootAllowed ? LOOT_ERROR_TOO_FAR : LOOT_ERROR_DIDNT_KILL);
@@ -104,12 +133,13 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recvData)
     sScriptMgr->OnPlayerAfterCreatureLoot(player);
 
     InventoryResult msg;
-    LootItem* lootItem = player->StoreLootItem(lootSlot, loot, msg);
+    CharacterDatabaseTransaction trans = lguid.IsItem() ? CharacterDatabase.BeginTransaction() : nullptr;
+    LootItem* lootItem = player->StoreLootItem(lootSlot, loot, msg, trans);
     if (msg != EQUIP_ERR_OK && lguid.IsItem() && loot->loot_type != LOOT_CORPSE)
     {
         lootItem->is_looted = true;
         loot->NotifyItemRemoved(lootItem->itemIndex);
-        loot->unlootedCount--;
+        loot->LowerUnlootedCount(*lootItem);
 
         player->SendItemRetrievalMail(lootItem->itemid, lootItem->count);
     }
@@ -117,6 +147,12 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recvData)
     // If player is removing the last LootItem, delete the empty container.
     if (loot->isLooted() && lguid.IsItem())
         DoLootRelease(lguid);
+
+    if (trans && trans->GetSize() > 0)
+    {
+        player->SaveInventoryAndGoldToDB(trans);
+        CharacterDatabase.CommitTransaction(trans);
+    }
 }
 
 void WorldSession::HandleLootMoneyOpcode(WorldPacket& /*recvData*/)
@@ -149,7 +185,7 @@ void WorldSession::HandleLootMoneyOpcode(WorldPacket& /*recvData*/)
             {
                 Corpse* bones = ObjectAccessor::GetCorpse(*player, guid);
 
-                if (bones && bones->IsWithinDistInMap(player, INTERACTION_DISTANCE))
+                if (bones && IsWithinCorpseLootRange(player, bones))
                 {
                     loot = &bones->loot;
                     shareMoney = false;
@@ -171,6 +207,7 @@ void WorldSession::HandleLootMoneyOpcode(WorldPacket& /*recvData*/)
             {
                 Creature* creature = player->GetMap()->GetCreature(guid);
                 bool lootAllowed = creature && creature->IsAlive() == (creature->loot.loot_type == LOOT_PICKPOCKETING);
+                lootAllowed = lootAllowed && creature->loot.HasLooter(player->GetGUID());
                 if (lootAllowed && player->IsWithinLootDistance(creature))
                 {
                     loot = &creature->loot;
@@ -276,10 +313,21 @@ void WorldSession::HandleLootMoneyOpcode(WorldPacket& /*recvData*/)
 
         // Delete the money loot record from the DB
         if (loot->containerGUID)
-            sLootItemStorage->RemoveStoredLootMoney(loot->containerGUID, loot);
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            sLootItemStorage->RemoveStoredLootMoney(loot->containerGUID, loot, trans);
 
-        // Delete container if empty
-        if (loot->isLooted() && guid.IsItem())
+            // Delete container if empty
+            if (loot->isLooted() && guid.IsItem())
+                DoLootRelease(guid);
+
+            if (trans->GetSize() > 0)
+            {
+                player->SaveInventoryAndGoldToDB(trans);
+                CharacterDatabase.CommitTransaction(trans);
+            }
+        }
+        else if (loot->isLooted() && guid.IsItem())
             DoLootRelease(guid);
     }
 }
@@ -294,8 +342,27 @@ void WorldSession::HandleLootOpcode(WorldPacket& recvData)
     Player* player = GetPlayer();
 
     // Check possible cheat
-    if (!player->IsAlive() || !guid.IsCreatureOrVehicle())
+    if (!guid.IsCreatureOrVehicle() && !guid.IsCorpse())
         return;
+
+    if (!player->IsAlive())
+    {
+        player->SendLootRelease(guid);
+        return;
+    }
+
+    if (player->HasUnitFlag(UNIT_FLAG_STUNNED))
+    {
+        player->SendLootError(guid, LOOT_ERROR_STUNNED);
+        return;
+    }
+
+    if (player->IsCharmed() || player->HasUnitState(UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED) ||
+        player->m_mover != player || player->Unit::IsFalling())
+    {
+        player->SendLootRelease(guid);
+        return;
+    }
 
     if (player->HasPlayerFlag(PLAYER_FLAGS_NO_PLAY_TIME))
     {
@@ -349,6 +416,9 @@ void WorldSession::DoLootRelease(ObjectGuid lguid)
 
         loot = &go->loot;
 
+        if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST)
+            loot->CountItemsForGroup(player->GetGroup(), go);
+
         if (go->GetGoType() == GAMEOBJECT_TYPE_DOOR)
         {
             // locked doors are opened with spelleffect openlock, prevent remove its as looted
@@ -394,7 +464,7 @@ void WorldSession::DoLootRelease(ObjectGuid lguid)
     else if (lguid.IsCorpse())        // ONLY remove insignia at BG
     {
         Corpse* corpse = ObjectAccessor::GetCorpse(*player, lguid);
-        if (!corpse || !corpse->IsWithinDistInMap(_player, INTERACTION_DISTANCE))
+        if (!corpse)
             return;
 
         loot = &corpse->loot;
@@ -403,6 +473,7 @@ void WorldSession::DoLootRelease(ObjectGuid lguid)
         //if (loot->isLooted())
         {
             loot->clear();
+            corpse->lootRecipient.Clear();
             corpse->RemoveFlag(CORPSE_FIELD_DYNAMIC_FLAGS, CORPSE_DYNFLAG_LOOTABLE);
         }
     }
@@ -439,9 +510,21 @@ void WorldSession::DoLootRelease(ObjectGuid lguid)
                 pItem->loot.clear();
                 uint32 count = 1;
                 player->DestroyItemCount(pItem, count, true);
+                return;
             }
-            else
-                player->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
+
+            if (loot->loot_type == LOOT_DISENCHANTING && sWorld->getBoolConfig(CONFIG_ITEMDELETE_DISENCHANT))
+            {
+                // Materials left in the loot window vanish with the item, so only looted ones are owed back
+                RecoveryItemLoot looted;
+                for (LootItem const& lootItem : loot->items)
+                    if (lootItem.is_looted)
+                        looted.emplace_back(lootItem.itemid, lootItem.count);
+
+                ItemRecovery::Save(pItem, pItem->GetCount(), RECOVERY_ITEM_SOURCE_DISENCHANTED, 0, looted);
+            }
+
+            player->DestroyItem(pItem->GetBagSlot(), pItem->GetSlot(), true);
             return;
         }
     }
@@ -454,14 +537,22 @@ void WorldSession::DoLootRelease(ObjectGuid lguid)
             return;
 
         loot = &creature->loot;
+        if (loot->loot_type == LOOT_CORPSE)
+            loot->CountItemsForGroup(creature->GetLootRecipientGroup(), creature);
+
         if (loot->isLooted())
         {
-            // skip pickpocketing loot for speed, skinning timer reduction is no-op in fact
-            if (!creature->IsAlive())
-                creature->AllLootRemovedFromCorpse();
+            // skip a corpse that is already finished, or its decay time is shortened again
+            // check the flag too: loot_type is LOOT_NONE until the corpse is opened
+            if (loot->loot_type != LOOT_NONE || creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE))
+            {
+                // skip pickpocketing loot for speed, skinning timer reduction is no-op in fact
+                if (!creature->IsAlive())
+                    creature->AllLootRemovedFromCorpse();
 
-            creature->RemoveDynamicFlag(UNIT_DYNFLAG_LOOTABLE);
-            loot->clear();
+                creature->RemoveDynamicFlag(UNIT_DYNFLAG_LOOTABLE);
+                loot->clear();
+            }
         }
         else
         {
@@ -492,7 +583,8 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPacket& recvData)
 
     recvData >> lootguid >> slotid >> target_playerguid;
 
-    if (!_player->GetGroup() || _player->GetGroup()->GetMasterLooterGuid() != _player->GetGUID() || _player->GetGroup()->GetLootMethod() != MASTER_LOOT)
+    Group* group = _player->GetGroup();
+    if (!group || group->GetMasterLooterGuid() != _player->GetGUID() || group->GetLootMethod() != MASTER_LOOT)
     {
         _player->SendLootError(lootguid, LOOT_ERROR_DIDNT_KILL);
         return;
@@ -521,14 +613,16 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPacket& recvData)
     }
 
     Loot* loot = nullptr;
+    WorldObject* lootSource = nullptr;
 
     if (GetPlayer()->GetLootGUID().IsCreatureOrVehicle())
     {
         Creature* creature = GetPlayer()->GetMap()->GetCreature(lootguid);
-        if (!creature)
+        if (!creature || !creature->loot.HasLooter(_player->GetGUID()))
             return;
 
         loot = &creature->loot;
+        lootSource = creature;
     }
     else if (GetPlayer()->GetLootGUID().IsGameObject())
     {
@@ -537,23 +631,41 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPacket& recvData)
             return;
 
         loot = &pGO->loot;
+        lootSource = pGO;
     }
 
     if (!loot)
         return;
 
-    if (slotid >= loot->items.size() + loot->quest_items.size())
+    if (!group->IsMasterLootCandidate(target, lootSource))
     {
-        LOG_DEBUG("loot", "MasterLootItem: Player {} might be using a hack! (slot {}, size {})", GetPlayer()->GetName(), slotid, (unsigned long)loot->items.size());
+        _player->SendLootError(lootguid, LOOT_ERROR_MASTER_OTHER);
         return;
     }
 
-    LootItem& item = slotid >= loot->items.size() ? loot->quest_items[slotid - loot->items.size()] : loot->items[slotid];
+    QuestItem* qitem = nullptr;
+    QuestItem* ffaitem = nullptr;
+    QuestItem* conditem = nullptr;
+    LootItem* item = loot->LootItemInSlot(slotid, _player, &qitem, &ffaitem, &conditem, false);
+    if (!item || item->is_looted || item->freeforall || item->rollWinnerGUID ||
+        (!qitem && !conditem && !item->is_blocked))
+    {
+        _player->SendLootError(lootguid, LOOT_ERROR_MASTER_OTHER);
+        return;
+    }
+
+    // Not from Group::GetRolls, which may not have all the rolls of this loot
+    if (loot->IsRolledFor(qitem ? loot->items.size() + qitem->index : slotid))
+    {
+        _player->SendLootError(lootguid, LOOT_ERROR_MASTER_OTHER);
+        return;
+    }
 
     ItemPosCountVec dest;
-    InventoryResult msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid, item.count);
-    if (!item.AllowedForPlayer(target, loot->sourceWorldObjectGUID))
+    InventoryResult msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item->itemid, item->count);
+    if (!item->AllowedForPlayer(target, loot->sourceWorldObjectGUID))
         msg = EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+
     if (msg != EQUIP_ERR_OK)
     {
         if (msg == EQUIP_ERR_CANT_CARRY_MORE_OF_THIS)
@@ -567,17 +679,29 @@ void WorldSession::HandleLootMasterGiveOpcode(WorldPacket& recvData)
     }
 
     // list of players allowed to receive this item in trade
-    AllowedLooterSet looters = item.GetAllowedLooters();
+    AllowedLooterSet looters = item->GetAllowedLooters();
 
     // not move item from loot to target inventory
-    Item* newitem = target->StoreNewItem(dest, item.itemid, true, item.randomPropertyId, looters);
-    target->SendNewItem(newitem, uint32(item.count), false, false, true);
-    target->UpdateLootAchievements(&item, loot);
+    Item* newitem = target->StoreNewItem(dest, item->itemid, true, item->randomPropertyId, looters);
+    target->SendNewItem(newitem, uint32(item->count), false, false, true);
+    target->UpdateLootAchievements(item, loot);
 
     // mark as looted
-    item.count = 0;
-    item.is_looted = true;
+    item->count = 0;
+    item->is_looted = true;
 
-    loot->NotifyItemRemoved(slotid);
-    --loot->unlootedCount;
+    if (qitem)
+    {
+        qitem->is_looted = true;
+        loot->NotifyQuestItemRemoved(qitem->index);
+    }
+    else
+    {
+        if (conditem)
+            conditem->is_looted = true;
+
+        loot->NotifyItemRemoved(slotid);
+    }
+
+    loot->LowerUnlootedCount(*item);
 }

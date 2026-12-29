@@ -23,6 +23,7 @@
 #include "CreatureAIImpl.h"
 #include "EventMap.h"
 #include "InstanceScript.h"
+#include "ObjectAccessor.h"
 #include "TaskScheduler.h"
 
 typedef std::list<WorldObject*> ObjectList;
@@ -94,9 +95,20 @@ public:
     bool IsAnyCreatureInCombat() const;
 
     template <typename T>
-    void DespawnIf(T const& predicate)
+    void RemoveIf(T const& predicate)
     {
         storage_.remove_if(predicate);
+    }
+
+    /// Despawns every summon matching the predicate.
+    template <typename T>
+    void DespawnMatching(T predicate)
+    {
+        StorageType copy = storage_;
+        for (ObjectGuid guid : copy)
+            if (predicate(guid))
+                if (Creature* summon = ObjectAccessor::GetCreature(*me, guid))
+                    summon->DespawnOrUnsummon();
     }
 
     void DoAction(int32 info, uint16 max = 0)
@@ -190,7 +202,7 @@ public:
 struct ScriptedAI : public CreatureAI
 {
     explicit ScriptedAI(Creature* creature);
-    ~ScriptedAI() override {}
+    ~ScriptedAI() override;
 
     // *************
     //CreatureAI Functions
@@ -485,7 +497,7 @@ class BossAI : public ScriptedAI
 {
 public:
     BossAI(Creature* creature, uint32 bossId);
-    ~BossAI() override {}
+    ~BossAI() override;
 
     float callForHelpRange;
 
@@ -522,14 +534,14 @@ public:
     virtual void ScheduleTasks() { }
 
     void Reset() override { _Reset(); }
-    void JustEngagedWith(Unit* /*who*/) override { _JustEngagedWith(); }
+    void JustEngagedWith(Unit* who) override { _JustEngagedWith(who); }
     void EnterEvadeMode(EvadeReason why = EVADE_REASON_OTHER) override { _EnterEvadeMode(why); }
     void JustDied(Unit* /*killer*/) override { _JustDied(); }
     void JustReachedHome() override { _JustReachedHome(); }
 
 protected:
     void _Reset();
-    void _JustEngagedWith();
+    void _JustEngagedWith(Unit* who);
     void _JustDied();
     void _JustReachedHome() { me->setActive(false); }
     void _EnterEvadeMode(EvadeReason why = EVADE_REASON_OTHER);
@@ -549,7 +561,7 @@ class WorldBossAI : public ScriptedAI
 {
 public:
     WorldBossAI(Creature* creature);
-    ~WorldBossAI() override {}
+    ~WorldBossAI() override;
 
     void JustSummoned(Creature* summon) override;
     void SummonedCreatureDespawn(Creature* summon) override;

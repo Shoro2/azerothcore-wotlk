@@ -35,7 +35,9 @@
 #include "ScriptMgr.h"
 #include "SocialMgr.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <boost/iterator/counting_iterator.hpp>
 
 #define MAX_GUILD_BANK_TAB_TEXT_LEN 500
@@ -515,7 +517,16 @@ void Guild::BankTab::SendText(Guild const* guild, WorldSession* session) const
     else
     {
         LOG_DEBUG("guild", "MSG_QUERY_GUILD_BANK_TEXT [Broadcast]: Tabid: {}, Text: {}", m_tabId, m_text);
-        guild->BroadcastPacket(textQuery.Write());
+        // Only members who can view the tab get its new text
+        WorldPacket const* data = textQuery.Write();
+        for (auto const& [guid, member] : guild->m_members)
+        {
+            if (!guild->_MemberHasTabRights(member.GetGUID(), m_tabId, GUILD_BANK_RIGHT_VIEW_TAB))
+                continue;
+
+            if (Player* player = member.FindPlayer())
+                player->SendDirectMessage(data);
+        }
     }
 }
 
@@ -692,11 +703,20 @@ void EmblemInfo::ReadPacket(WorldPackets::Guild::SaveGuildEmblem& packet)
 
 void EmblemInfo::LoadFromDB(Field* fields)
 {
-    m_style             = fields[3].Get<uint8>();
-    m_color             = fields[4].Get<uint8>();
-    m_borderStyle       = fields[5].Get<uint8>();
-    m_borderColor       = fields[6].Get<uint8>();
-    m_backgroundColor   = fields[7].Get<uint8>();
+    m_style             = fields[3].Get<int32>();
+    m_color             = fields[4].Get<int32>();
+    m_borderStyle       = fields[5].Get<int32>();
+    m_borderColor       = fields[6].Get<int32>();
+    m_backgroundColor   = fields[7].Get<int32>();
+}
+
+bool EmblemInfo::ValidateEmblemColors() const
+{
+    return m_style >= 0 && m_style < 170
+        && m_color >= 0 && m_color < 17
+        && m_borderStyle >= 0 && m_borderStyle < 6
+        && m_borderColor >= 0 && m_borderColor < 17
+        && m_backgroundColor >= 0 && m_backgroundColor < 51;
 }
 
 void EmblemInfo::SaveToDB(uint32 guildId) const
@@ -1075,14 +1095,12 @@ bool Guild::Create(Player* pLeader, std::string_view name)
     LOG_DEBUG("guild", "GUILD: creating guild [{}] for leader {} ({})",
               m_name, pLeader->GetName(), m_leaderGuid.ToString());
 
+    // Nothing to delete first: a new id is MAX(guildid) + 1, never reused while running, and
+    // orphaned rows are removed at startup. A DELETE here could run after AddMember()'s INSERT.
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
-    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GUILD_MEMBERS);
-    stmt->SetData(0, m_id);
-    trans->Append(stmt);
-
     uint8 index = 0;
-    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_GUILD);
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_GUILD);
     stmt->SetData(  index, m_id);
     stmt->SetData(++index, m_name);
     stmt->SetData(++index, m_leaderGuid.GetCounter());
@@ -1097,8 +1115,8 @@ bool Guild::Create(Player* pLeader, std::string_view name)
     stmt->SetData(++index, m_bankMoney);
     trans->Append(stmt);
 
+    _CreateDefaultGuildRanks(trans, pLeaderSession->GetSessionDbLocaleIndex()); // Create default ranks
     CharacterDatabase.CommitTransaction(trans);
-    _CreateDefaultGuildRanks(pLeaderSession->GetSessionDbLocaleIndex()); // Create default ranks
     bool ret = AddMember(m_leaderGuid, GR_GUILDMASTER);                  // Add guildmaster
 
     for (short i = 0; i < static_cast<short>(sWorld->getIntConfig(CONFIG_GUILD_BANK_INITIAL_TABS)); i++)
@@ -1205,6 +1223,7 @@ bool Guild::SetName(std::string_view const& name)
     stmt->SetData(0, m_name);
     stmt->SetData(1, GetId());
     CharacterDatabase.Execute(stmt);
+    _UpdateTimestamp();
     return true;
 }
 
@@ -1286,18 +1305,21 @@ void Guild::HandleSetMOTD(WorldSession* session, std::string_view motd)
     if (!_HasRankRight(session->GetPlayer(), GR_RIGHT_SETMOTD))
         SendCommandResult(session, GUILD_COMMAND_EDIT_MOTD, ERR_GUILD_PERMISSIONS);
     else
-    {
-        m_motd = motd;
+        SetMOTD(motd);
+}
 
-        sScriptMgr->OnGuildMOTDChanged(this, m_motd);
+void Guild::SetMOTD(std::string_view motd)
+{
+    m_motd = motd;
 
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_GUILD_MOTD);
-        stmt->SetData(0, m_motd);
-        stmt->SetData(1, m_id);
-        CharacterDatabase.Execute(stmt);
+    sScriptMgr->OnGuildMOTDChanged(this, m_motd);
 
-        _BroadcastEvent(GE_MOTD, ObjectGuid::Empty, m_motd);
-    }
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_GUILD_MOTD);
+    stmt->SetData(0, m_motd);
+    stmt->SetData(1, m_id);
+    CharacterDatabase.Execute(stmt);
+
+    _BroadcastEvent(GE_MOTD, ObjectGuid::Empty, m_motd);
 }
 
 void Guild::HandleSetInfo(WorldSession* session, std::string_view info)
@@ -1307,16 +1329,19 @@ void Guild::HandleSetInfo(WorldSession* session, std::string_view info)
 
     // Player must have rights to set guild's info
     if (_HasRankRight(session->GetPlayer(), GR_RIGHT_MODIFY_GUILD_INFO))
-    {
-        m_info = info;
+        SetInfo(info);
+}
 
-        sScriptMgr->OnGuildInfoChanged(this, m_info);
+void Guild::SetInfo(std::string_view info)
+{
+    m_info = info;
 
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_GUILD_INFO);
-        stmt->SetData(0, m_info);
-        stmt->SetData(1, m_id);
-        CharacterDatabase.Execute(stmt);
-    }
+    sScriptMgr->OnGuildInfoChanged(this, m_info);
+
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_GUILD_INFO);
+    stmt->SetData(0, m_info);
+    stmt->SetData(1, m_id);
+    CharacterDatabase.Execute(stmt);
 }
 
 void Guild::HandleSetEmblem(WorldSession* session, EmblemInfo const& emblemInfo)
@@ -1324,6 +1349,8 @@ void Guild::HandleSetEmblem(WorldSession* session, EmblemInfo const& emblemInfo)
     Player* player = session->GetPlayer();
     if (!_IsLeader(player))
         SendSaveEmblemResult(session, ERR_GUILDEMBLEM_NOTGUILDMASTER); // "Only guild leaders can create emblems."
+    else if (!emblemInfo.ValidateEmblemColors())
+        SendSaveEmblemResult(session, ERR_GUILDEMBLEM_INVALID_TABARD_COLORS); // "Invalid guild emblem colors."
     else if (!player->HasEnoughMoney(EMBLEM_PRICE))
         SendSaveEmblemResult(session, ERR_GUILDEMBLEM_NOTENOUGHMONEY); // "You can't afford to do that."
     else
@@ -1342,6 +1369,7 @@ void Guild::HandleSetEmblem(EmblemInfo const& emblemInfo)
 {
     m_emblemInfo = emblemInfo;
     m_emblemInfo.SaveToDB(m_id);
+    _UpdateTimestamp();
 }
 
 void Guild::HandleSetLeader(WorldSession* session, std::string_view name)
@@ -1365,6 +1393,10 @@ void Guild::HandleSetLeader(WorldSession* session, std::string_view name)
 
 void Guild::HandleSetBankTabInfo(WorldSession* session, uint8 tabId, std::string_view name, std::string_view icon)
 {
+    // Only the guild master can rename a tab or change its icon
+    if (!_IsLeader(session->GetPlayer()))
+        return;
+
     BankTab* tab = GetBankTab(tabId);
     if (!tab)
     {
@@ -1400,6 +1432,7 @@ void Guild::HandleSetRankInfo(WorldSession* session, uint8 rankId, std::string_v
         SendCommandResult(session, GUILD_COMMAND_CHANGE_RANK, ERR_GUILD_PERMISSIONS);
     else if (RankInfo* rankInfo = GetRankInfo(rankId))
     {
+        bool const nameChanged = rankInfo->GetName() != name;
         rankInfo->SetName(name);
         rankInfo->SetRights(rights);
         _SetRankBankMoneyPerDay(rankId, moneyPerDay);
@@ -1408,6 +1441,8 @@ void Guild::HandleSetRankInfo(WorldSession* session, uint8 rankId, std::string_v
             _SetRankBankTabRightsAndSlots(rankId, rightsAndSlot);
 
         _BroadcastEvent(GE_RANK_UPDATED, ObjectGuid::Empty, std::to_string(rankId), rankInfo->GetName(), std::to_string(m_ranks.size()));
+        if (nameChanged)
+            _UpdateTimestamp();
 
         LOG_DEBUG("guild", "Changed RankName to '{}', rights to 0x{:08X}", rankInfo->GetName(), rights);
     }
@@ -1423,6 +1458,7 @@ void Guild::HandleSetRankInfo(uint8 rankId, Optional<std::string_view> name, Opt
     if (!name && !rights && !moneyPerDay)
         return;
 
+    bool const nameChanged = name && rankInfo->GetName() != *name;
     if (name)
         rankInfo->SetName(*name);
 
@@ -1434,6 +1470,8 @@ void Guild::HandleSetRankInfo(uint8 rankId, Optional<std::string_view> name, Opt
 
     _BroadcastEvent(GE_RANK_UPDATED, ObjectGuid::Empty, std::to_string(rankId), rankInfo->GetName(),
         std::to_string(m_ranks.size()));
+    if (nameChanged)
+        _UpdateTimestamp();
 }
 
 void Guild::HandleBuyBankTab(WorldSession* session, uint8 tabId)
@@ -1442,8 +1480,12 @@ void Guild::HandleBuyBankTab(WorldSession* session, uint8 tabId)
     if (!player)
         return;
 
-    Member const* member = GetMember(player->GetGUID());
+    Member* member = GetMember(player->GetGUID());
     if (!member)
+        return;
+
+    // Only the guild master can buy bank tabs
+    if (!_IsLeader(player))
         return;
 
     if (_GetPurchasedTabsSize() >= GUILD_BANK_MAX_TABS)
@@ -1468,14 +1510,21 @@ void Guild::HandleBuyBankTab(WorldSession* session, uint8 tabId)
 
 void Guild::HandleInviteMember(WorldSession* session, std::string const& name)
 {
+    Player* player = session->GetPlayer();
+    // Inviting player must have rights to invite
+    if (!_HasRankRight(player, GR_RIGHT_INVITE))
+    {
+        SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_GUILD_PERMISSIONS);
+        return;
+    }
+
     Player* pInvitee = ObjectAccessor::FindPlayerByName(name, false);
-    if (!pInvitee)
+    if (!pInvitee || !pInvitee->IsVisibleGloballyFor(player))
     {
         SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_GUILD_PLAYER_NOT_FOUND_S, name);
         return;
     }
 
-    Player* player = session->GetPlayer();
     // Do not show invitations from ignored players
     if (pInvitee->GetSocial()->HasIgnore(player->GetGUID()))
         return;
@@ -1505,12 +1554,6 @@ void Guild::HandleInviteMember(WorldSession* session, std::string const& name)
         SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_ALREADY_INVITED_TO_GUILD_S, name);
         return;
     }
-    // Inviting player must have rights to invite
-    if (!_HasRankRight(player, GR_RIGHT_INVITE))
-    {
-        SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_GUILD_PERMISSIONS);
-        return;
-    }
 
     SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_GUILD_COMMAND_SUCCESS, name);
 
@@ -1536,6 +1579,17 @@ void Guild::HandleAcceptMember(WorldSession* session)
         return;
     }
 
+    // Other invites may have been accepted since this one was sent
+    uint32 memberLimit = sWorld->getIntConfig(CONFIG_GUILD_MEMBER_LIMIT);
+    if (memberLimit > 0 && GetMemberCount() >= memberLimit)
+    {
+        player->SetGuildIdInvited(0);
+        ChatHandler(session).PSendSysMessage("This guild has reached the maximum amount of members ({}). "
+            "You cannot join it until the guild member count is lower.", memberLimit);
+        SendCommandResult(session, GUILD_COMMAND_INVITE, ERR_GUILD_INTERNAL);
+        return;
+    }
+
     AddMember(player->GetGUID());
 }
 
@@ -1548,14 +1602,15 @@ void Guild::HandleLeaveMember(WorldSession* session)
     if (_IsLeader(player))
     {
         if (m_members.size() > 1)
+        {
             // Leader cannot leave if he is not the last member
             SendCommandResult(session, GUILD_COMMAND_QUIT, ERR_GUILD_LEADER_LEAVE);
-        else
-        {
-            // Guild is disbanded if leader leaves.
-            Disband();
-            disband = true;
+            return;
         }
+
+        // Guild is disbanded if leader leaves.
+        Disband();
+        disband = true;
     }
     else
     {
@@ -1665,8 +1720,15 @@ void Guild::HandleAddNewRank(WorldSession* session, std::string_view name)
 
     // Only leader can add new rank
     if (_IsLeader(session->GetPlayer()))
-        if (_CreateRank(name, GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK))
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        if (_CreateRank(trans, name, GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK))
+        {
+            CharacterDatabase.CommitTransaction(trans);
             _BroadcastEvent(GE_RANK_UPDATED, ObjectGuid::Empty, std::to_string(size), name, std::to_string(m_ranks.size()));
+            _UpdateTimestamp();
+        }
+    }
 }
 
 void Guild::HandleRemoveLowestRank(WorldSession* session)
@@ -1695,6 +1757,7 @@ void Guild::HandleRemoveRank(WorldSession* session, uint8 rankId)
     m_ranks.erase(m_ranks.begin() + rankId, m_ranks.end());
 
     _BroadcastEvent(GE_RANK_DELETED, ObjectGuid::Empty, std::to_string(m_ranks.size()));
+    _UpdateTimestamp();
 }
 
 void Guild::HandleMemberDepositMoney(WorldSession* session, uint32 amount)
@@ -1730,16 +1793,14 @@ void Guild::HandleMemberDepositMoney(WorldSession* session, uint32 amount)
 
     if (amount > 10 * GOLD)     // receiver_acc = Guild id, receiver_name = Guild name
         CharacterDatabase.Execute("INSERT INTO log_money VALUES({}, {}, \"{}\", \"{}\", {}, \"{}\", {}, \"(guild members: {}, new amount: {}, leader guid low: {}, sender level: {})\", NOW(), {})",
-            session->GetAccountId(), player->GetGUID().GetCounter(), player->GetName(), session->GetRemoteAddress(), GetId(), GetName(), amount, GetMemberCount(), GetTotalBankMoney(), GetLeaderGUID().GetCounter(), player->GetLevel(), 3);
+            session->GetAccountId(), player->GetGUID().GetCounter(), player->GetName(), session->GetLoggableRemoteAddress(), GetId(), GetName(), amount, GetMemberCount(), GetTotalBankMoney(), GetLeaderGUID().GetCounter(), player->GetLevel(), 3);
 }
 
-bool Guild::HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool repair)
+bool Guild::HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool repair,
+    bool sendResult, CharacterDatabaseTransaction trans)
 {
     //clamp amount to MAX_MONEY_AMOUNT, Players can't hold more than that anyway
     amount = std::min(amount, uint32(MAX_MONEY_AMOUNT));
-
-    if (m_bankMoney < amount)                               // Not enough money in bank
-        return false;
 
     Player* player = session->GetPlayer();
 
@@ -1747,16 +1808,38 @@ bool Guild::HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool
     if (!member)
         return false;
 
-    if (uint32(_GetMemberRemainingMoney(*member)) < amount)   // Check if we have enough slot/money today
-        return false;
+    if (member->GetRankId() != GR_GUILDMASTER)
+    {
+        uint32 const requiredRight = repair ? GR_RIGHT_WITHDRAW_REPAIR : GR_RIGHT_WITHDRAW_GOLD;
+        if (!(_GetRankRights(member->GetRankId()) & requiredRight))
+            return false;
+    }
 
-    if (!(_GetRankRights(member->GetRankId()) & GR_RIGHT_WITHDRAW_REPAIR) && repair)
+    GuildCommandType const command = repair ? GUILD_COMMAND_REPAIR : GUILD_COMMAND_MOVE_ITEM;
+
+    if (m_bankMoney < amount)                               // Not enough money in bank
+    {
+        if (sendResult)
+            SendCommandResult(session, command, ERR_GUILD_NOT_ENOUGH_MONEY);
+
         return false;
+    }
+
+    if (uint32(_GetMemberRemainingMoney(*member)) < amount)   // Check if we have enough slot/money today
+    {
+        if (sendResult)
+            SendCommandResult(session, command, ERR_GUILD_WITHDRAW_LIMIT);
+
+        return false;
+    }
 
     // Call script after validation and before money transfer.
     sScriptMgr->OnGuildMemberWitdrawMoney(this, player, amount, repair);
 
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    // a caller's transaction is committed by the caller, e.g. a repair with the repaired items
+    bool const ownTransaction = !trans;
+    if (ownTransaction)
+        trans = CharacterDatabase.BeginTransaction();
 
     if (!_ModifyBankMoney(trans, amount, false))
         return false;
@@ -1777,7 +1860,9 @@ bool Guild::HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool
 
     // Log guild bank event
     _LogBankEvent(trans, repair ? GUILD_BANK_LOG_REPAIR_MONEY : GUILD_BANK_LOG_WITHDRAW_MONEY, uint8(0), player->GetGUID(), amount);
-    CharacterDatabase.CommitTransaction(trans);
+
+    if (ownTransaction)
+        CharacterDatabase.CommitTransaction(trans);
 
     if (session->HasPermission(rbac::RBAC_PERM_LOG_GM_TRADE))
     {
@@ -1787,7 +1872,7 @@ bool Guild::HandleMemberWithdrawMoney(WorldSession* session, uint32 amount, bool
 
     if (amount > 10 * GOLD)     // sender_acc = 0 (guild has no account), sender_guid = Guild id, sender_name = Guild name
         CharacterDatabase.Execute("INSERT INTO log_money VALUES({}, {}, \"{}\", \"{}\", {}, \"{}\", {}, \"(guild, members: {}, new amount: {}, leader guid low: {}, withdrawer level: {})\", NOW(), {})",
-            0, GetId(), GetName(), session->GetRemoteAddress(), session->GetAccountId(), player->GetName(), amount, GetMemberCount(), GetTotalBankMoney(), GetLeaderGUID().GetCounter(), player->GetLevel(), 4);
+            0, GetId(), GetName(), session->GetLoggableRemoteAddress(), session->GetAccountId(), player->GetName(), amount, GetMemberCount(), GetTotalBankMoney(), GetLeaderGUID().GetCounter(), player->GetLevel(), 4);
 
     std::string aux = Acore::Impl::ByteArrayToHexStr(reinterpret_cast<uint8*>(&m_bankMoney), 8, true);
     _BroadcastEvent(GE_BANK_MONEY_SET, ObjectGuid::Empty, aux.c_str());
@@ -1849,6 +1934,11 @@ void Guild::SendBankLog(WorldSession* session, uint8 tabId) const
     // GUILD_BANK_MAX_TABS send by client for money log
     if (tabId < _GetPurchasedTabsSize() || tabId == GUILD_BANK_MAX_TABS)
     {
+        // The money log is open to every member, a tab's log only to members who can view the tab
+        if (tabId != GUILD_BANK_MAX_TABS &&
+            !_MemberHasTabRights(session->GetPlayer()->GetGUID(), tabId, GUILD_BANK_RIGHT_VIEW_TAB))
+            return;
+
         std::list<BankEventLogEntry> const& bankEventLog = m_bankEventLog[tabId].GetGuildLog();
 
         WorldPackets::Guild::GuildBankLogQueryResults packet;
@@ -1863,7 +1953,7 @@ void Guild::SendBankLog(WorldSession* session, uint8 tabId) const
     }
 }
 
-void Guild::SendBankTabData(WorldSession* session, uint8 tabId, bool sendAllSlots) const
+void Guild::SendBankTabData(WorldSession* session, uint8 tabId, bool sendAllSlots)
 {
     if (tabId < _GetPurchasedTabsSize())
         _SendBankContent(session, tabId, sendAllSlots);
@@ -1871,17 +1961,17 @@ void Guild::SendBankTabData(WorldSession* session, uint8 tabId, bool sendAllSlot
 
 void Guild::SendBankTabsInfo(WorldSession* session, bool sendAllSlots /*= false*/)
 {
-    Member* member = GetMember(session->GetPlayer()->GetGUID());
-    if (!member)
+    if (!GetMember(session->GetPlayer()->GetGUID()))
         return;
-
-    member->SubscribeToGuildBankUpdatePackets();
 
     _SendBankList(session, 0, sendAllSlots);
 }
 
 void Guild::SendBankTabText(WorldSession* session, uint8 tabId) const
 {
+    if (!_MemberHasTabRights(session->GetPlayer()->GetGUID(), tabId, GUILD_BANK_RIGHT_VIEW_TAB))
+        return;
+
     if (BankTab const* tab = GetBankTab(tabId))
         tab->SendText(this, session);
 }
@@ -1891,11 +1981,6 @@ void Guild::SendPermissions(WorldSession* session)
     Member* member = GetMember(session->GetPlayer()->GetGUID());
     if (!member)
         return;
-
-    // We are unsubscribing here since it is the only reliable way to handle /reload from player as
-    // GuildPermissionsQuery is sent on each reload, and we don't want to send partial changes while client
-    // doesn't know the full state
-    member->UnsubscribeFromGuildBankUpdatePackets();
 
     uint8 rankId = member->GetRankId();
 
@@ -1930,18 +2015,22 @@ void Guild::SendMoneyInfo(WorldSession* session) const
     LOG_DEBUG("guild", "MSG_GUILD_BANK_MONEY_WITHDRAWN [{}] Money: {}", session->GetPlayerInfo(), amount);
 }
 
-void Guild::SendLoginInfo(WorldSession* session)
+void Guild::SendLoginInfo(WorldSession* session, bool reconnect /*= false*/)
 {
     WorldPackets::Guild::GuildEvent motd;
     motd.Type = GE_MOTD;
     motd.Params.emplace_back(m_motd);
     session->SendPacket(motd.Write());
+    session->GetPlayer()->SetGuildTimestamp(_timestamp);
 
     LOG_DEBUG("guild", "SMSG_GUILD_EVENT [{}] MOTD", session->GetPlayerInfo());
 
-    Player* player = session->GetPlayer();
-
     HandleRoster(session);
+
+    if (reconnect)
+        return;
+
+    Player* player = session->GetPlayer();
     _BroadcastEvent(GE_SIGNED_ON, player->GetGUID(), player->GetName());
 
     if (Member* member = GetMember(player->GetGUID()))
@@ -2129,8 +2218,25 @@ bool Guild::Validate()
 
     if (broken_ranks)
     {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+
+        // Only delete when there are rank rows: a DELETE on an empty range takes gap
+        // locks that deadlock against the INSERTs of guilds repaired in parallel.
+        // Bank rights are written with ON DUPLICATE KEY UPDATE.
+        if (!m_ranks.empty())
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GUILD_RANKS);
+            stmt->SetData(0, m_id);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GUILD_BANK_RIGHTS);
+            stmt->SetData(0, m_id);
+            trans->Append(stmt);
+        }
+
         m_ranks.clear();
-        _CreateDefaultGuildRanks(DEFAULT_LOCALE);
+        _CreateDefaultGuildRanks(trans, DEFAULT_LOCALE);
+        CharacterDatabase.CommitTransaction(trans);
     }
 
     // Validate members' data
@@ -2211,12 +2317,13 @@ void Guild::MassInviteToEvent(WorldSession* session, uint32 minLevel, uint32 max
             return;
         }
 
-        uint32 level = sCharacterCache->GetCharacterLevelByGuid(member.GetGUID());
+        Player* player = member.FindPlayer();
+        uint8 level = player ? player->GetLevel() : sCharacterCache->GetCharacterLevelByGuid(member.GetGUID());
 
         if (member.GetGUID() != session->GetPlayer()->GetGUID() && level >= minLevel && level <= maxLevel && member.IsRankNotLower(minRank))
         {
             data.appendPackGUID(member.GetGUID().GetRawValue());
-            data << uint8(0); // unk
+            data << uint8(level);
             ++count;
         }
     }
@@ -2271,7 +2378,15 @@ bool Guild::AddMember(ObjectGuid guid, uint8 rankId)
         player->SetGuildIdInvited(0);
         player->SetRank(rankId);
         member.SetStats(player);
-        SendLoginInfo(player->GetSession());
+        member.AddFlag(GUILDMEMBER_STATUS_ONLINE);
+        if (player->isAFK())
+            member.AddFlag(GUILDMEMBER_STATUS_AFK);
+
+        if (player->isDND())
+            member.AddFlag(GUILDMEMBER_STATUS_DND);
+
+        // Skip the signed-on notice; the join notice is broadcast below.
+        SendLoginInfo(player->GetSession(), true);
         name = player->GetName();
     }
     else
@@ -2464,24 +2579,19 @@ void Guild::_CreateNewBankTab()
     CharacterDatabase.CommitTransaction(trans);
 }
 
-void Guild::_CreateDefaultGuildRanks(LocaleConstant loc)
+// Old rows, if any, must be deleted by the caller in the same transaction: as separate
+// async jobs, a pool with more than one worker can run a DELETE after these INSERTs.
+void Guild::_CreateDefaultGuildRanks(CharacterDatabaseTransaction trans, LocaleConstant loc)
 {
-    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GUILD_RANKS);
-    stmt->SetData(0, m_id);
-    CharacterDatabase.Execute(stmt);
-
-    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GUILD_BANK_RIGHTS);
-    stmt->SetData(0, m_id);
-    CharacterDatabase.Execute(stmt);
-
-    _CreateRank(sObjectMgr->GetAcoreString(LANG_GUILD_MASTER,   loc), GR_RIGHT_ALL);
-    _CreateRank(sObjectMgr->GetAcoreString(LANG_GUILD_OFFICER,  loc), GR_RIGHT_ALL);
-    _CreateRank(sObjectMgr->GetAcoreString(LANG_GUILD_VETERAN,  loc), GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK);
-    _CreateRank(sObjectMgr->GetAcoreString(LANG_GUILD_MEMBER,   loc), GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK);
-    _CreateRank(sObjectMgr->GetAcoreString(LANG_GUILD_INITIATE, loc), GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK);
+    uint32 const chatRights = GR_RIGHT_GCHATLISTEN | GR_RIGHT_GCHATSPEAK;
+    _CreateRank(trans, sObjectMgr->GetAcoreString(LANG_GUILD_MASTER,   loc), GR_RIGHT_ALL);
+    _CreateRank(trans, sObjectMgr->GetAcoreString(LANG_GUILD_OFFICER,  loc), GR_RIGHT_ALL);
+    _CreateRank(trans, sObjectMgr->GetAcoreString(LANG_GUILD_VETERAN,  loc), chatRights);
+    _CreateRank(trans, sObjectMgr->GetAcoreString(LANG_GUILD_MEMBER,   loc), chatRights);
+    _CreateRank(trans, sObjectMgr->GetAcoreString(LANG_GUILD_INITIATE, loc), chatRights);
 }
 
-bool Guild::_CreateRank(std::string_view name, uint32 rights)
+bool Guild::_CreateRank(CharacterDatabaseTransaction trans, std::string_view name, uint32 rights)
 {
     uint8 newRankId = _GetRanksSize();
     if (newRankId >= GUILD_RANKS_MAX_COUNT)
@@ -2491,10 +2601,8 @@ bool Guild::_CreateRank(std::string_view name, uint32 rights)
     RankInfo info(m_id, newRankId, name, rights, 0);
     m_ranks.push_back(info);
 
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     info.CreateMissingTabsIfNeeded(_GetPurchasedTabsSize(), trans);
     info.SaveToDB(trans);
-    CharacterDatabase.CommitTransaction(trans);
 
     return true;
 }
@@ -2520,6 +2628,15 @@ bool Guild::_IsLeader(Player* player) const
         return true;
     if (Member const* member = GetMember(player->GetGUID()))
         return member->IsRank(GR_GUILDMASTER);
+    return false;
+}
+
+bool Guild::_HasRankRight(Player* player, uint32 right) const
+{
+    if (player)
+        if (Member const* member = GetMember(player->GetGUID()))
+            return (_GetRankRights(member->GetRankId()) & right) != GR_RIGHT_EMPTY;
+
     return false;
 }
 
@@ -2822,7 +2939,7 @@ bool Guild::_DoItemsMove(MoveItemData* pSrc, MoveItemData* pDest, bool sendError
     return true;
 }
 
-void Guild::_SendBankContent(WorldSession* session, uint8 tabId, bool sendAllSlots) const
+void Guild::_SendBankContent(WorldSession* session, uint8 tabId, bool sendAllSlots)
 {
     ObjectGuid guid = session->GetPlayer()->GetGUID();
     if (!_MemberHasTabRights(guid, tabId, GUILD_BANK_RIGHT_VIEW_TAB))
@@ -2831,12 +2948,12 @@ void Guild::_SendBankContent(WorldSession* session, uint8 tabId, bool sendAllSlo
     _SendBankList(session, tabId, sendAllSlots);
 }
 
-void Guild::_SendBankMoneyUpdate(WorldSession* session) const
+void Guild::_SendBankMoneyUpdate(WorldSession* session)
 {
     _SendBankList(session);
 }
 
-void Guild::_SendBankContentUpdate(MoveItemData* pSrc, MoveItemData* pDest) const
+void Guild::_SendBankContentUpdate(MoveItemData* pSrc, MoveItemData* pDest)
 {
     ASSERT(pSrc->IsBank() || pDest->IsBank());
 
@@ -2868,7 +2985,7 @@ void Guild::_SendBankContentUpdate(MoveItemData* pSrc, MoveItemData* pDest) cons
     _SendBankContentUpdate(tabId, slots);
 }
 
-void Guild::_SendBankContentUpdate(uint8 tabId, SlotIds slots) const
+void Guild::_SendBankContentUpdate(uint8 tabId, SlotIds slots)
 {
     _SendBankList(nullptr, tabId, false, &slots);
 }
@@ -2897,7 +3014,18 @@ void Guild::_BroadcastEvent(GuildEvents guildEvent, ObjectGuid guid,
     LOG_DEBUG("guild", "SMSG_GUILD_EVENT [Broadcast] Event: {}", guildEvent);
 }
 
-void Guild::_SendBankList(WorldSession* session /* = nullptr*/, uint8 tabId /*= 0*/, bool sendAllSlots /*= false*/, SlotIds *slots /*= nullptr*/) const
+void Guild::_UpdateTimestamp()
+{
+    // Two changes within a second must not get the same value
+    _timestamp = std::max(uint32(GameTime::GetGameTime().count()), _timestamp + 1);
+
+    for (auto const& [guid, member] : m_members)
+        if (Player* player = member.FindPlayer())
+            player->SetGuildTimestamp(_timestamp);
+}
+
+void Guild::_SendBankList(WorldSession* session /*= nullptr*/, uint8 tabId /*= 0*/, bool sendAllSlots /*= false*/,
+    SlotIds* slots /*= nullptr*/)
 {
     if (!sScriptMgr->CanGuildSendBankList(this, session, tabId, sendAllSlots))
         return;
@@ -2973,8 +3101,12 @@ void Guild::_SendBankList(WorldSession* session /* = nullptr*/, uint8 tabId /*= 
 
     if (session)
     {
-        if (Member const* member = GetMember(session->GetPlayer()->GetGUID()))
+        if (Member* member = GetMember(session->GetPlayer()->GetGUID()))
+        {
             packet.WithdrawalsRemaining = _GetMemberRemainingSlots(*member, tabId);
+            if (sendAllSlots)
+                member->SetBankTabSynced(tabId);
+        }
 
         session->SendPacket(packet.Write());
         LOG_DEBUG("guild", "SMSG_GUILD_BANK_LIST [{}]: TabId: {}, FullSlots: {}, slots: {}",
@@ -2985,7 +3117,7 @@ void Guild::_SendBankList(WorldSession* session /* = nullptr*/, uint8 tabId /*= 
         packet.Write();
         for (auto const& [guid, member] : m_members)
         {
-            if (!member.ShouldReceiveBankPartialUpdatePackets())
+            if (!member.IsBankTabSynced(tabId))
                 continue;
 
             if (!_MemberHasTabRights(member.GetGUID(), tabId, GUILD_BANK_RIGHT_VIEW_TAB))

@@ -138,7 +138,10 @@ void WorldSession::HandleGossipSelectOptionOpcode(WorldPacket& recv_data)
     else if (guid.IsGameObject())
     {
         go = _player->GetMap()->GetGameObject(guid);
-        if (!go || !go->isSpawned() || !_player->CanUseGameObjectNow() || !go->IsWithinDistInMap(_player))
+        // The menu opened within the distance HandleGameObjectUseOpcode allows, so its options work there too:
+        // the check by the model's box alone is shorter for an object without one
+        if (!go || !go->isSpawned() || !_player->CanUseGameObjectNow() ||
+            (!go->IsWithinDistInMap(_player) && !go->IsWithinDistInMap(_player, go->GetInteractionDistance())))
         {
             LOG_DEBUG("network", "WORLD: HandleGossipSelectOptionOpcode - GameObject ({}) not found or you can't interact with it.", guid.ToString());
             _player->PlayerTalkClass->SendCloseGossip();

@@ -50,6 +50,10 @@ This fork brings **no** own DB schema (beyond upstream). All custom tables live 
 
 No DBC files or DBC tools live here (there is no `share/` directory): for the patched `Spell.dbc` see [`functions.md`](./functions.md#custom-spelldbc); `copy_spells_dbc.py` and `add_paragon_spell.py` are in share-public [`python_scripts/`](https://github.com/Shoro2/share-public/tree/main/python_scripts).
 
+**Never read world rows 980000–984999** (`quest_template`, `quest_offer_reward`, `quest_request_items`, `npc_text`, `page_text`, `gossip_menu_option`,
+`creature_text`, `creature_template`, `gameobject_template`, `item_template`): they hold a writer's texts, given on the condition that no AI reads them.
+No session selects, prints, dumps or searches their text columns. The rule: share-public `forgotten-land/server/36-story-quests.md`.
+
 ## Configuration
 
 `conf/dist/` contains the templates (`worldserver.conf.dist`, `authserver.conf.dist`). Runtime configs go to `conf/` (gitignored). The custom modules bring their own `.conf.dist` files — see the respective module repo.

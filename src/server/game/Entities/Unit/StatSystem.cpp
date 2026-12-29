@@ -1443,6 +1443,19 @@ void Creature::CalculateMinMaxDamage(WeaponAttackType attType, bool normalized, 
 ########                         ########
 #######################################*/
 
+// The aura comes first: it is rare, and the owner lookup needs a pet that is on a map.
+static bool HasCreatureStatsAsAscensionPet(Guardian const* pet)
+{
+    bool const ofNecromancer = pet->HasAura(805015);
+    bool const ofTinker = pet->HasAura(707698);
+    if (!ofNecromancer && !ofTinker)
+        return false;
+
+    Unit const* owner = pet->GetOwner();
+    return owner && ((ofNecromancer && owner->getClass() == CLASS_NECROMANCER) ||
+        (ofTinker && owner->getClass() == CLASS_TINKER));
+}
+
 bool Guardian::UpdateStats(Stats stat)
 {
     if (stat >= MAX_STATS)
@@ -1491,8 +1504,7 @@ bool Guardian::UpdateAllStats()
 
 void Guardian::UpdateArmor()
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if (HasCreatureStatsAsAscensionPet(this))
         return Creature::UpdateArmor();
     float value = GetFlatModifierValue(UNIT_MOD_ARMOR, BASE_VALUE);
     value *= GetPctModifierValue(UNIT_MOD_ARMOR, BASE_PCT);
@@ -1507,8 +1519,7 @@ void Guardian::UpdateArmor()
 
 void Guardian::UpdateMaxHealth()
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if (HasCreatureStatsAsAscensionPet(this))
         return Creature::UpdateMaxHealth();
     UnitMods unitMod = UNIT_MOD_HEALTH;
     float stamina = std::max<float>(GetStat(STAT_STAMINA) - GetCreateStat(STAT_STAMINA), 0.0f);
@@ -1556,8 +1567,7 @@ void Guardian::UpdateMaxHealth()
 
 void Guardian::UpdateMaxPower(Powers power)
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if (HasCreatureStatsAsAscensionPet(this))
         return Creature::UpdateMaxPower(power);
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
@@ -1594,8 +1604,7 @@ void Guardian::UpdateMaxPower(Powers power)
 void Guardian::UpdateAttackPowerAndDamage(bool ranged)
 {
     // Necromancy supplies weighted owner AP. Native guardian Strength must not overwrite that base on aura updates.
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if (HasCreatureStatsAsAscensionPet(this))
         return Creature::UpdateAttackPowerAndDamage(ranged);
     // The helper of a raised creature strikes like a creature, not like a pet
     if (WorldTierMgr::GetCreatureData(this))
@@ -1632,8 +1641,7 @@ void Guardian::UpdateAttackPowerAndDamage(bool ranged)
 
 void Guardian::UpdateDamagePhysical(WeaponAttackType attType)
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if (HasCreatureStatsAsAscensionPet(this))
         return Creature::UpdateDamagePhysical(attType);
     if (WorldTierMgr::GetCreatureData(this))
         return Creature::UpdateDamagePhysical(attType);

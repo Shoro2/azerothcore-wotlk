@@ -1,6 +1,29 @@
 # Functions & mechanics — azerothcore-wotlk (Fork)
 
-> Detailed function and mechanics reference for **custom extensions beyond upstream AzerothCore**. For pure content docs see `CLAUDE.md`. Standard AC concepts (SpellScript lifecycle, proc system, DBC) are documented centrally in `share-public/docs/03-spell-system.md`.
+> Detailed function and mechanics reference for **custom extensions beyond upstream AzerothCore**. For pure content docs see `CLAUDE.md`. Standard AC concepts (SpellScript lifecycle, proc system, DBC) are documented centrally in `share-public/docs/World of Warcraft/reference/03-spell-system.md`.
+
+## Heroic world tier
+
+A character in the heroic world stands on a second map object of the same open-world map (instance id `0x70000000` + tier) with its own creatures, ships and respawns; the terrain is shared. Every hook returns at once for the normal world. Full description: share-public [server/35](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/forgotten-land/server/35-heroic-world.md).
+
+| Part | Where |
+|---|---|
+| Map copies | `Maps/MapMgr.cpp`, `Maps/WorldTier.h`; a ship's guid is offset by `0x100000` per tier |
+| Strength, loot, money, quests | `sWorldTierMgr` (`Maps/WorldTierMgr`), tables `world_tier_zone`, `_area`, `_rank`, `_creature`, `_item`, `_spell`, `_quest`, keyed by map **and** difficulty (an instance uses its spawn mode) |
+| The character's world | `Player::GetWorldTier()`, player setting `core.world_tier` |
+| Quest progress | `character_queststatus_tier`, `character_queststatus_rewarded_tier`; the stock tables stay the normal world's |
+| Commands | players: `.world heroic`, `.world normal`; staff: `.worldtier info`, `set`, `stats`, `reset`, `scan`, `load`, `reload`, `creature` |
+| The person in the inns | `scripts/World/npc_world_tier.cpp` |
+
+| Key (`worldserver.conf`) | Default | Meaning |
+|---|---|---|
+| `WorldTier.Enable` | 0 | the switch, read at startup |
+| `WorldTier.Maps` | `"0 1 369 530 571 727"` | maps that exist twice |
+| `WorldTier.ShareTerrain` | 1 | one terrain for both copies |
+| `WorldTier.IdleInterval` | 1000 | milliseconds between updates of a copy without players |
+| `WorldTier.MinLevel` | 80 | level needed to change the world |
+| `WorldTier.CurrencyItem` | 0 | item that replaces uncommon and better gear without a raised copy in raised loot (0 = off) |
+| `WorldTier.QuestMoney` / `.CreatureMoney` | 50000 / 4000 | copper for a raised quest / creature |
 
 ## Reagent guard (hooks reverted)
 
@@ -22,8 +45,8 @@ The server loads a custom variant of `Spell.dbc` that adds custom spell IDs. **T
 | Copy | Location | Reference |
 |------|----------|-----------|
 | Server | `Data/dbc/Spell.dbc` of the installed server: workbench `C:\wowstuff\dcore\Data\dbc\Spell.dbc`, mirrored to the host `/wowserver/acore-server/data/dbc/` through the migration ledger; record-level patches by the Forgotten Land workspace scripts 35, 36, 39, 40 (`C:\wowstuff\ForgottenLand2.0\scripts\`) | [FL/15 MIG-002](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/forgotten-land/15-host-migration-log.md) |
-| Client | `DBFilesClient\Spell.dbc` in `patch-9.MPQ`, built from the hot-DBC staging (patched by scripts 33, 35, 36, 40) | [FL/07](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/forgotten-land/07-client-packaging-and-rendering.md) |
-| DB override | `acore_world.spell_dbc` rows, loaded over the file at server start | [03-spell-system](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/03-spell-system.md) |
+| Client | `DBFilesClient\Spell.dbc` in `patch-9.MPQ`, built from the hot-DBC staging (patched by scripts 33, 35, 36, 40) | [FL/07](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/forgotten-land/client/01-packaging.md) |
+| DB override | `acore_world.spell_dbc` rows, loaded over the file at server start | [03-spell-system](https://github.com/Shoro2/share-public/blob/main/docs/World%20of%20Warcraft/reference/03-spell-system.md) |
 
 share-public `dbc/Spell.dbc` is a non-stock reference extract that differs from the deployed server copy — never deploy it. If the server copy looks corrupt, restore it from the nightly host backup (`data/dbc/`, share-public [Production-Host/04](https://github.com/Shoro2/share-public/blob/main/docs/General/Production-Host/04-backup-and-restore.md)).
 
@@ -124,7 +147,7 @@ Async calls: `CharacterDatabase.Execute(stmt)`. Sync reads: `CharacterDatabase.Q
 
 ## Code style (CI-enforced)
 
-Checked at PR time via `apps/codestyle/codestyle-cpp.py` and `codestyle-sql.py`. Detailed rules in `share-public/docs/07-codestyle.md`. Most important pitfalls:
+Checked at PR time via `apps/codestyle/codestyle-cpp.py` and `codestyle-sql.py`. Detailed rules in `share-public/docs/World of Warcraft/project/07-codestyle.md`. Most important pitfalls:
 - `auto const&` (not `const auto&`)
 - `Type const*` (not `const Type*`)
 - `IsPlayer()`/`IsCreature()` instead of `GetTypeId() == TYPEID_*`
@@ -165,6 +188,6 @@ The companion additive `fl_player_report` table must exist before this core star
 prepared. Preserve the table on rollback. Source-derived fake connection/recovery
 proofs live in the companion module; they are T0, not live connection-loss evidence.
 
-- **`SpellMgr.h` ProcFlag values**: some online sources (wowhead, wowdb) have wrong values. Always verify against `SpellMgr.h`. Corrected table in `share-public/docs/03-spell-system.md`.
+- **`SpellMgr.h` ProcFlag values**: some online sources (wowhead, wowdb) have wrong values. Always verify against `SpellMgr.h`. Corrected table in `share-public/docs/World of Warcraft/reference/03-spell-system.md`.
 - **DBC override layer**: server reads `.dbc` files first, then optional DB override tables (`spell_dbc`, `spellitemenchantment_dbc`). When editing, keep both in sync.
 - **`-Werror`**: any unused-variable, missing-override, similar issues block CI immediately.

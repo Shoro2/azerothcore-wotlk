@@ -3,8 +3,8 @@
 This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
 
 > **Zentrales Projekt-Wiki**: Dieses Repo ist Teil eines Multi-Repo WoW-Server-Projekts. Die übergreifende Dokumentation, Zusatzinfos und Python-Tools befinden sich im [share-public](https://github.com/Shoro2/share-public) Repository:
-> - [`AGENTS.md`](https://github.com/Shoro2/share-public/blob/main/AGENTS.md) — Gesamtarchitektur, SpellScript/DBC-Referenz, alle Custom-IDs, Modul-Übersicht, **komplette DB-Struktur (304 Tabellen)**, **DBC-Inventar (246 Dateien)**
-> - [`claude_log.md`](https://github.com/Shoro2/share-public/blob/main/claude_log.md) — Änderungshistorie, Projektpläne, priorisierte TODOs
+> - [`docs/00-INDEX.md`](https://github.com/Shoro2/share-public/blob/main/docs/00-INDEX.md) — Gesamtarchitektur, SpellScript/DBC-Referenz, alle Custom-IDs, Modul-Übersicht, **komplette DB-Struktur (304 Tabellen)**, **DBC-Inventar (246 Dateien)**
+> - [`claude_log.md`](https://github.com/Shoro2/share-public/blob/main/docs/General/changelog/claude_log.md) — Änderungshistorie, Projektpläne, priorisierte TODOs
 > - [`python_scripts/`](https://github.com/Shoro2/share-public/tree/main/python_scripts) — DBC-Patching-Tools (`patch_dbc.py`, `copy_spells_dbc.py`), Paragon-Spell-Generator (`add_paragon_spell.py`)
 > - [`dbc/`](https://github.com/Shoro2/share-public/tree/main/dbc) — Alle 246 WoW-Client DBC-Dateien (Spell.dbc, SpellItemEnchantment.dbc, etc.)
 > - [`mysqldbextracts/`](https://github.com/Shoro2/share-public/tree/main/mysqldbextracts) — Komplette DB-Spaltenstruktur (`mysql_column_list_all.txt`), CSV-Exporte (`creature_template.csv`, `item_template.csv`)
@@ -41,7 +41,7 @@ Details of the guard and the reverted hooks: [`functions.md`](./functions.md#rea
 
 ## Custom data
 
-This fork brings **no** own DB schema (beyond upstream). All custom tables live in their respective modules.
+The only tables this fork adds itself belong to the heroic world (`world_tier_*`, `character_queststatus*_tier`), see [`CLAUDE.md`](./CLAUDE.md#custom-data). All other custom tables live in their respective modules.
 
 | Area | What lives here |
 |---------|----------------|
@@ -54,13 +54,9 @@ No DBC files or DBC tools live here (there is no `share/` directory): for the pa
 
 `conf/dist/` contains the templates (`worldserver.conf.dist`, `authserver.conf.dist`). Runtime configs go to `conf/` (gitignored). The custom modules bring their own `.conf.dist` files — see the respective module repo.
 
-## What this fork does **not** change (as of 2026-05)
+## What this fork adds and leaves alone
 
-- **no** custom class/race system
-- **no** changes to combat formulas (crit tables, resilience, etc.)
-- **no** merge conflict override at the database layer
-- **no** patch to the AIO framework itself (that lives in `share-public/AIO_Server/` as an external Lua library and is loaded via Eluna)
-- **no** intervention in the module loader system — that is upstream vanilla.
+[`CLAUDE.md`](./CLAUDE.md) is the maintained list: the heroic world, the CoA classes 12-32, the movement fixes, and what stays upstream.
 
 ## Architecture notes
 

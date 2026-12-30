@@ -9,7 +9,7 @@ None open. The `OnPlayerCheckReagent` / `OnPlayerConsumeReagent` hooks were reve
 
 ## Upstream sync hygiene
 
-- [ ] **(low)** Periodic upstream merges (every 4-6 weeks) — only document, no task for AI without user request. Last sync on `master`: upstream `0f107f2` (2026-07-08). Pending: upstream `084c9e2` (2026-08-24) on `claude/core-upstream-sync-753fde25`, rehearsed T1 on isolated copies; operator T2, merge and deploy owed (`share-public`: `docs/World of Warcraft/forgotten-land/18-core-upstream-sync-084c9e2.md`).
+- [ ] **(low)** Periodic upstream merges (every 4-6 weeks) — only document, no task for AI without user request. Last sync on `master`: upstream `61e466c6e` (2026-12-29), live on the host since 2026-12-30 (`share-public`: `docs/World of Warcraft/forgotten-land/records/deployments/2026-12-29-core-upstream-sync-61e466c6e.md`).
 
 ## Convention
 

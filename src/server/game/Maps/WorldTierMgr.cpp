@@ -124,7 +124,7 @@ void WorldTierMgr::LoadFromDB()
     _creatureMoney = sConfigMgr->GetOption<uint32>("WorldTier.CreatureMoney", 4000);
 
     if (QueryResult result = WorldDatabase.Query("SELECT `MapId`, `Difficulty`, `ZoneId`, `LevelMin`, `LevelMax`, `HealthStart`, `HealthEnd`, `DamageStart`, "
-        "`DamageEnd`, `SpellStart`, `SpellEnd`, `Quests`, `RaidSize` FROM `world_tier_zone`"))
+        "`DamageEnd`, `SpellStart`, `SpellEnd`, `Quests`, `RaidSize`, `RaidGrowth` FROM `world_tier_zone`"))
     {
         do
         {
@@ -140,6 +140,7 @@ void WorldTierMgr::LoadFromDB()
             }
             zone.Quests = fields[11].Get<bool>();
             zone.RaidSize = fields[12].Get<uint8>();
+            zone.RaidGrowth = std::max(fields[13].Get<float>(), 0.0f);
             _zones[{ fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint32>() }] = zone;
         } while (result->NextRow());
     }
@@ -360,7 +361,7 @@ void WorldTierMgr::RaiseStats(Creature* creature) const
     float size = 1.0f;
     if (data->Players)
     {
-        size = float(data->Players) / float(zone->RaidSize);
+        size += (data->Players - zone->RaidSize) * zone->RaidGrowth;
         uint16 modes = LOOT_MODE_DEFAULT;
         for (uint32 players = zone->RaidSize, mode = LOOT_MODE_HARD_MODE_1; players <= data->Players && mode <= LOOT_MODE_HARD_MODE_4; players += PLAYERS_PER_LOOT_MODE, mode <<= 1)
             modes |= mode;

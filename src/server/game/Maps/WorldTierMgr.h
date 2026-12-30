@@ -48,6 +48,7 @@ struct WorldTierZone
     float Spell[2];
     bool Quests;            // its quests have a progress of their own
     uint8 RaidSize;         // the players its health is made for: it grows with every one above that, and so does the loot; 0 = always the same
+    float RaidGrowth;       // the share of that health each of them adds
 };
 
 struct WorldTierStrength

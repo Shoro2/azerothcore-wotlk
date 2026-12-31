@@ -363,6 +363,10 @@ DiminishingGroup GetDiminishingReturnsGroupForSpell(SpellInfo const* spellproto,
                     return DIMINISHING_LIMITONLY;
                 break;
             }
+        case 33:
+            if (spellproto->Id == 807872)
+                return DIMINISHING_NONE;
+            break;
         default:
             break;
     }
@@ -441,6 +445,41 @@ int32 GetDiminishingReturnsLimitDuration(DiminishingGroup group, SpellInfo const
 
     // Amphibimorph's tooltip specifies eight seconds against players, before diminishing returns.
     if (spellproto->SpellFamilyName == 19 && spellproto->Id == 500952)
+        return 8 * IN_MILLISECONDS;
+
+    // Hir'eek's Jinx's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 19 && spellproto->Id == 803325)
+        return 8 * IN_MILLISECONDS;
+
+    // Scarlet Delirium's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 26 && (spellproto->SpellFamilyFlags[2] & 0x100) &&
+        spellproto->Effects[EFFECT_0].IsAura(SPELL_AURA_MOD_FEAR))
+        return 8 * IN_MILLISECONDS;
+
+    // Blackjack's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 27 && spellproto->Id == 520568)
+        return 8 * IN_MILLISECONDS;
+
+    // Whipvine Arrow's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 27 && spellproto->Id == 806342)
+        return 8 * IN_MILLISECONDS;
+
+    if (spellproto->SpellFamilyName == 25 && spellproto->Id == 560963)
+        return 6 * IN_MILLISECONDS;
+
+    // Enslave Elemental's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 20 && spellproto->Id == 954534)
+        return 8 * IN_MILLISECONDS;
+
+    if (spellproto->SpellFamilyName == 33 && spellproto->Id == 570125)
+        return 8 * IN_MILLISECONDS;
+
+    // Call of the Maelstrom's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 22 && spellproto->Id == 654545)
+        return 8 * IN_MILLISECONDS;
+
+    // Skull Smash's tooltip specifies eight seconds against players, before diminishing returns.
+    if (spellproto->SpellFamilyName == 18 && spellproto->Id == 560532)
         return 8 * IN_MILLISECONDS;
 
     // Explicit diminishing duration

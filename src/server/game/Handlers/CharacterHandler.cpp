@@ -18,6 +18,7 @@
 #include "AccountMgr.h"
 #include "AreaDefines.h"
 #include "ArenaTeamMgr.h"
+#include "AscensionTalentReset.h"
 #include "AuctionHouseMgr.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
@@ -1100,6 +1101,7 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     if (pCurrChar->HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
     {
         pCurrChar->resetTalents(true);
+        ResetAscensionTalents(pCurrChar);
         pCurrChar->SendTalentsInfoData(false);              // original talents send already in to SendInitialPacketsBeforeAddToMap, resend reset state
         ChatHandler(this).SendNotification(LANG_RESET_TALENTS);
     }

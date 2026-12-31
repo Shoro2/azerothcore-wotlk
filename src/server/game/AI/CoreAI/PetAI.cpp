@@ -140,6 +140,16 @@ bool PetAI::_canMeleeAttack()
                 }
                 return false;
             }
+        // CoA: the Stormbringer Air Elemental casts Windpelt from range and holds position, like the Water Elemental
+        case ENTRY_COA_AIR_ELEMENTAL:
+            for (uint8 i = 0; i < me->GetPetAutoSpellSize(); ++i)
+                if (me->GetPetAutoSpellOnPos(i) == COA_AIR_ELEMENTAL_WINDPELT)
+                    if (SpellInfo const* windpelt = sSpellMgr->GetSpellInfo(COA_AIR_ELEMENTAL_WINDPELT))
+                    {
+                        combatRange = windpelt->GetMaxRange();
+                        return true;
+                    }
+            break;
         default:
             break;
     }
@@ -552,7 +562,8 @@ Unit* PetAI::SelectNextTarget(bool allowAutoSelect) const
     // Check owner victim
     // 3.0.2 - Pets now start attacking their owners victim in defensive mode as soon as the hunter does
     if (Unit* ownerVictim = owner->GetVictim())
-        if (me->CanCreatureAttack(ownerVictim))
+        if ((!owner->IsPlayer() || !IsAscensionClass(owner->getClass()) || owner->IsInCombatWith(ownerVictim)) &&
+            me->CanCreatureAttack(ownerVictim))
             return ownerVictim;
 
     // Neither pet or owner had a target and aggressive pets can pick any target
@@ -694,6 +705,17 @@ bool PetAI::StartChase(Unit* target)
 
     me->GetMotionMaster()->MoveChase(target, ChaseRange(0.f, combatRange), chaseAngle);
     return true;
+}
+
+// CoA: an autocast toggle changes the chase range _canMeleeAttack derives, so reissue the active chase with it
+void PetAI::RefreshChaseRange()
+{
+    Unit* victim = me->GetVictim();
+    if (!victim || !me->GetCharmInfo() || me->GetCharmInfo()->HasCommandState(COMMAND_STAY) ||
+        me->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE)
+        return;
+
+    StartChase(victim);
 }
 
 void PetAI::MovementInform(uint32 moveType, uint32 data)

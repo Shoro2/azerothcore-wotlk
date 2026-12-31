@@ -16,6 +16,7 @@
  */
 
 #include "Pet.h"
+#include "PetAI.h"
 #include "AreaDefines.h"
 #include "ArenaSpectator.h"
 #include "CharmInfo.h"
@@ -41,6 +42,15 @@
 #include "WorldSession.h"
 #include "WorldTierMgr.h"
 #include <utility>
+
+namespace
+{
+    // The Witch Hunter's Shadowhound keeps its corpse like a hunter pet, for Call From The Shadows to revive.
+    bool KeepsCorpse(Pet const* pet)
+    {
+        return pet->getPetType() == HUNTER_PET || pet->GetEntry() == 50124;
+    }
+}
 
 Pet::Pet(Player* owner, PetType type) : Guardian(nullptr, owner ? owner->GetGUID() : ObjectGuid::Empty),
     m_usedTalentCount(0),
@@ -351,6 +361,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     }
 
     SetReactState(petInfo->ReactState);
+    m_charmInfo->SetPlayerReactState(petInfo->ReactState);
     SetCanModifyStats(true);
 
     // set current pet as current
@@ -488,7 +499,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         }
         else
         {
-            if (!curHealth && getPetType() == HUNTER_PET)
+            if (!curHealth && KeepsCorpse(this))
                 setDeathState(DeathState::JustDied);
             else
             {
@@ -674,12 +685,15 @@ void Pet::setDeathState(DeathState s, bool /*despawn = false*/)                 
     Creature::setDeathState(s);
     if (getDeathState() == DeathState::Corpse)
     {
-        if (getPetType() == HUNTER_PET)
+        if (KeepsCorpse(this))
         {
             // pet corpse non lootable and non skinnable
             ReplaceAllDynamicFlags(UNIT_DYNFLAG_NONE);
             RemoveUnitFlag(UNIT_FLAG_SKINNABLE);
+        }
 
+        if (getPetType() == HUNTER_PET)
+        {
             //lose happiness when died and not in BG/Arena
             MapEntry const* mapEntry = sMapStore.LookupEntry(GetMapId());
             if (!mapEntry || (mapEntry->map_type != MAP_ARENA && mapEntry->map_type != MAP_BATTLEGROUND))
@@ -709,7 +723,7 @@ void Pet::Update(uint32 diff)
     {
         case DeathState::Corpse:
             {
-                if (getPetType() != HUNTER_PET || m_corpseRemoveTime <= GameTime::GetGameTime().count())
+                if (!KeepsCorpse(this) || m_corpseRemoveTime <= GameTime::GetGameTime().count())
                 {
                     Remove(PET_SAVE_NOT_IN_SLOT);               //hunters' pets never get removed because of death, NEVER!
                     return;
@@ -763,7 +777,13 @@ void Pet::Update(uint32 diff)
 
                 CastPendingSpell();
 
-                if (getPetType() == HUNTER_PET)
+                // CoA: Wildwalker pets are always happy (Ascension changelog 70528)
+                if (getPetType() == HUNTER_PET && GetOwner()->getClass() == CLASS_WILDWALKER)
+                {
+                    if (GetPower(POWER_HAPPINESS) != GetMaxPower(POWER_HAPPINESS))
+                        SetPower(POWER_HAPPINESS, GetMaxPower(POWER_HAPPINESS));
+                }
+                else if (getPetType() == HUNTER_PET)
                 {
                     m_happinessTimer -= diff;
                     if (m_happinessTimer <= int32(0))
@@ -1950,6 +1970,8 @@ bool Pet::removeSpell(uint32 spell_id, bool learn_prev, bool clear_ab)
     else
         itr->second.state = PETSPELL_REMOVED;
 
+    std::erase(m_autospells, spell_id);
+
     RemoveAurasDueToSpell(spell_id);
 
     uint32 talentCost = GetTalentSpellCost(spell_id);
@@ -2247,6 +2269,11 @@ void Pet::ToggleAutocast(SpellInfo const* spellInfo, bool apply)
             }
         }
     }
+
+    // CoA: Windpelt's autocast decides whether the Air Elemental chases to range or into melee
+    if (spellInfo->Id == COA_AIR_ELEMENTAL_WINDPELT && GetEntry() == ENTRY_COA_AIR_ELEMENTAL)
+        if (PetAI* ai = dynamic_cast<PetAI*>(AI()))
+            ai->RefreshChaseRange();
 }
 
 bool Pet::IsPermanentPetFor(Player* owner) const

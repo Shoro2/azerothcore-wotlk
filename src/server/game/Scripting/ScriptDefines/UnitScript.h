@@ -52,6 +52,10 @@ enum UnitHook
     UNITHOOK_MODIFY_SPELL_EFFECT_BASE_VALUE,
     UNITHOOK_CAN_UNIT_ATTACK,
     UNITHOOK_SPELL_MAGNET_TARGET,
+    UNITHOOK_ON_UPDATE_RUN_SPEED,
+    UNITHOOK_ON_AURA_STACK_AMOUNT_CHANGE,
+    UNITHOOK_ON_HEALTH_CHANGED,
+    UNITHOOK_ON_HEAL_RESOLVED,
     UNITHOOK_END
 };
 
@@ -72,6 +76,13 @@ public:
 
     // Runs once for direct and periodic healing, before absorbs and overhealing.
     virtual void OnBeforeHealAbsorb(HealInfo& /*healInfo*/) { }
+
+    // Runs once for direct and periodic healing, after absorbs and with the effective heal known.
+    // The effective heal is what OnHeal reports; restoredHealth is the health the target actually regained.
+    virtual void OnHealResolved(HealInfo const& /*healInfo*/, uint32 /*restoredHealth*/) { }
+
+    // Called after the current or the maximum health of a unit changed.
+    virtual void OnHealthChanged(Unit* /*unit*/) { }
 
     // Runs after spell-specific calculations and before applying aura stacks.
     virtual void OnAfterAuraEffectCalculateAmount(AuraEffect const* /*effect*/, Unit* /*caster*/,
@@ -94,6 +105,10 @@ public:
     // Called when Melee Damage is being Dealt
     virtual void ModifyMeleeDamage(Unit* /*target*/, Unit* /*attacker*/, uint32& /*damage*/) { }
 
+    // Called with the run speed modifiers before slows are applied
+    virtual void OnUnitUpdateRunSpeed(Unit* /*unit*/, int32& /*mainSpeedMod*/, float& /*stackBonus*/,
+        float& /*nonStackBonus*/) { }
+
     // Called when Spell Damage is being Dealt
     virtual void ModifySpellDamageTaken(Unit* /*target*/, Unit* /*attacker*/, int32& /*damage*/, SpellInfo const* /*spellInfo*/) { }
 
@@ -102,8 +117,12 @@ public:
     virtual void ModifySpellEffectBaseValue(Unit const* /*caster*/, SpellInfo const* /*spellInfo*/,
         uint8 /*effectIndex*/, float& /*value*/) { }
 
-    // Called when Heal is Recieved
-    virtual void ModifyHealReceived(Unit* /*target*/, Unit* /*healer*/, uint32& /*heal*/, SpellInfo const* /*spellInfo*/) { }
+    virtual void ModifyHealReceived(Unit* /*first*/, Unit* /*second*/, uint32& /*heal*/, SpellInfo const* /*spellInfo*/) { }
+    virtual void ModifyHealReceivedFor(Unit* /*recipient*/, Unit* first, Unit* second, uint32& heal,
+        SpellInfo const* spellInfo)
+    {
+        ModifyHealReceived(first, second, heal, spellInfo);
+    }
 
     //Called when Damage is Dealt
     virtual uint32 DealDamage(Unit* /*AttackerUnit*/, Unit* /*pVictim*/, uint32 damage, DamageEffectType /*damagetype*/) { return damage; }
@@ -114,6 +133,8 @@ public:
 
     virtual void OnAuraRemove(Unit* /*unit*/, AuraApplication* /*aurApp*/, AuraRemoveMode /*mode*/) { }
 
+    virtual void OnAuraStackAmountChange(Unit* /*unit*/, Aura* /*aura*/, uint8 /*oldStackAmount*/) { }
+
     // World/map-thread notification before the stock aura packet. A null receiver
     // means the target's visible set; a null application means a full snapshot.
     virtual void OnSendAuraUpdate(Unit* /*target*/, Player* /*receiver*/,
@@ -122,7 +143,7 @@ public:
     [[nodiscard]] virtual bool IfNormalReaction(Unit const* /*unit*/, Unit const* /*target*/, ReputationRank& /*repRank*/) { return true; }
     [[nodiscard]] virtual bool CanUnitAttack(Unit const* /*attacker*/, Unit const* /*target*/,
         SpellInfo const* /*spell*/) { return true; }
-    virtual Unit* SpellMagnetTarget(Unit* /*attacker*/, Unit* /*victim*/, SpellInfo const* /*spell*/) { return nullptr; }
+    virtual Unit* SpellMagnetTarget(Unit* /*attacker*/, Unit* /*victim*/, SpellInfo const* /*spell*/, bool& /*ignoreM2Los*/) { return nullptr; }
 
     [[nodiscard]] virtual bool CanSetPhaseMask(Unit const* /*unit*/, uint32 /*newPhaseMask*/, bool /*update*/) { return true; }
 

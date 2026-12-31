@@ -58,6 +58,7 @@ public:
     int32 GetBaseAmount() const { return m_baseAmount; }
     int32 GetDieSides() const { return m_dieSides; }
     int32 GetAmplitude() const { return m_amplitude; }
+    void SetAmplitude(int32 amplitude) { m_amplitude = amplitude; }
 
     int32 GetMiscValueB() const;
     int32 GetMiscValue() const;
@@ -282,6 +283,7 @@ public:
     void HandleAuraModWeaponCritPercent(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModHitChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleAscensionModHitChanceAll(AuraApplication const* aurApp, uint8 mode, bool apply) const;
+    void HandleAscensionModCritChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellHitChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellCritChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellCritChanceShool(AuraApplication const* aurApp, uint8 mode, bool apply) const;
@@ -352,6 +354,7 @@ public:
     void HandleBreakableCCAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
     void HandleProcTriggerSpellAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
     void HandleProcTriggerSpellWithValueAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
+    void HandleAscensionPercentEventProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
     void HandleProcTriggerDamageAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
     void HandleRaidProcFromChargeAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
     void HandleRaidProcFromChargeWithValueAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo);
@@ -366,6 +369,10 @@ namespace Acore
         AbsorbAuraOrderPred() = default;
         bool operator()(AuraEffect const* aurEffA, AuraEffect const* aurEffB) const
         {
+            // CoA: Agonizing Presence staggers unabsorbed overflow after active shields
+            if (aurEffA->GetId() == 807727 || aurEffB->GetId() == 807727)
+                return aurEffA->GetId() != 807727;
+
             return GetPriority(aurEffA->GetSpellInfo()) < GetPriority(aurEffB->GetSpellInfo());
         }
 

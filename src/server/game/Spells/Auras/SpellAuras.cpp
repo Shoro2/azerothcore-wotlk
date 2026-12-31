@@ -17,6 +17,7 @@
 
 #include "SpellAuras.h"
 #include "ArenaSpectator.h"
+#include "AscensionMergedAuraIcons.h"
 #include "CellImpl.h"
 #include "Common.h"
 #include "DBCStores.h"
@@ -75,6 +76,7 @@ AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint8 e
             _slot = slot;
             GetTarget()->SetVisibleAura(slot, this);
             SetNeedClientUpdate();
+            Ascension::MergedAuraIcons::RefreshShownIcon(*this);
             LOG_DEBUG("spells.aura", "Aura: {} Effect: {} put to unit visible auras slot: {}", GetBase()->GetId(), GetEffectMask(), slot);
         }
         else
@@ -112,6 +114,7 @@ void AuraApplication::_Remove()
     {
         GetTarget()->RemoveVisibleAura(slot);
         ClientUpdate(true);
+        Ascension::MergedAuraIcons::RefreshShownIcon(*this);
     }
 }
 
@@ -235,13 +238,21 @@ void AuraApplication::BuildUpdatePacket(ByteBuffer& data, bool remove) const
     ASSERT(_target->GetVisibleAura(_slot));
 
     Aura const* aura = GetBase();
+    // CoA: auras that share one buff icon send it once, with the number of applications as its stack count.
+    Ascension::MergedAuraIcons::SentIcon const mergedIcon = Ascension::MergedAuraIcons::Resolve(*this);
+    if (mergedIcon.hidden)
+    {
+        data << uint32(0);
+        return;
+    }
     data << uint32(aura->GetId());
     uint8 flags = GetClientFlags();
     data << uint8(flags);
     data << uint8(aura->GetCasterLevel());
     // send stack amount for aura which could be stacked (never 0 - causes incorrect display) or charges
     // stack amount has priority over charges (checked on retail with spell 50262)
-    data << uint8(aura->GetSpellInfo()->StackAmount > 1 ? aura->GetStackAmount() : aura->GetCharges());
+    data << uint8(mergedIcon.merged ? mergedIcon.count
+        : aura->GetSpellInfo()->StackAmount > 1 ? aura->GetStackAmount() : aura->GetCharges());
 
     if (!(flags & AFLAG_CASTER))
         data << aura->GetCasterGUID().WriteAsPacked();
@@ -421,7 +432,7 @@ Aura::Aura(SpellInfo const* spellproto, WorldObject* owner, Unit* caster, Item* 
     m_applySequence(auraApplySequence.fetch_add(1, std::memory_order_relaxed)),
     m_refreshTime(GameTime::GetGameTimeMS()), m_owner(owner), m_timeCla(0), m_updateTargetMapInterval(0),
     m_casterLevel(caster ? caster->GetLevel() : m_spellInfo->SpellLevel), m_procCharges(0), m_stackAmount(1), PeriodicEffectMask(0),
-    m_isRemoved(false), m_isSingleTarget(false), m_isUsingCharges(false), Channeled(m_spellInfo->IsChanneled()), HasRemovedApplications(false), m_triggeredByAuraSpellInfo(nullptr)
+    m_isRemoved(false), m_isSingleTarget(false), m_isUsingCharges(false), m_isReflected(false), Channeled(m_spellInfo->IsChanneled()), HasRemovedApplications(false), m_triggeredByAuraSpellInfo(nullptr)
 {
     if ((m_spellInfo->ManaPerSecond || m_spellInfo->ManaPerSecondPerLevel) && !m_spellInfo->HasAttribute(SPELL_ATTR2_NO_TARGET_PER_SECOND_COST))
         m_timeCla = 1 * IN_MILLISECONDS;
@@ -722,6 +733,17 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
             // Allow only 1 persistent area aura to affect our targets if a custom flag is set.
             if (itr->first->HasAura(GetId()) && GetSpellInfo()->HasAttribute(SPELL_ATTR0_CU_ONLY_ONE_AREA_AURA))
                 addUnit = false;
+
+            // CoA: keep the application an overlapping same caster ground effect already holds instead of swapping it.
+            Unit::AuraApplicationMapBounds same = itr->first->GetAppliedAuras().equal_range(GetId());
+            for (Unit::AuraApplicationMap::const_iterator iter = same.first;
+                addUnit && GetSpellInfo()->SpellFamilyName > SPELLFAMILY_PET && iter != same.second; ++iter)
+            {
+                Aura const* other = iter->second->GetBase();
+                if (other != this && other->GetType() == DYNOBJ_AURA_TYPE &&
+                    other->GetCasterGUID() == GetCasterGUID() && !CanStackWith(other))
+                    addUnit = false;
+            }
             }
             // unit auras can not stack with each other
             else // (GetType() == UNIT_AURA_TYPE)
@@ -735,6 +757,21 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
                     {
                         Aura const* aura = iter->second->GetBase();
                         if (!CanStackWith(aura))
+                        {
+                            addUnit = false;
+                            break;
+                        }
+                    }
+                }
+                // CoA: the owner who swapped this area aura for a buff of his own under the strongest rule keeps it.
+                else if (IsArea())
+                {
+                    for (auto const& applied : itr->first->GetAppliedAuras())
+                    {
+                        Aura const* aura = applied.second->GetBase();
+                        if (aura != this && aura->GetOwner() == GetOwner() &&
+                            sSpellMgr->CheckSpellGroupStackRules(GetSpellInfo(), aura->GetSpellInfo()) ==
+                                SPELL_GROUP_STACK_RULE_EXCLUSIVE_STRONGEST && !CanStackWith(aura))
                         {
                             addUnit = false;
                             break;
@@ -1101,6 +1138,15 @@ void Aura::SetStackAmount(uint8 stackAmount)
 {
     uint8 const oldStackAmount = m_stackAmount;
     m_stackAmount = stackAmount;
+    if (oldStackAmount != stackAmount)
+    {
+        std::list<AuraApplication*> changed;
+        GetApplicationList(changed);
+        for (AuraApplication* application : changed)
+            if (!application->GetRemoveMode())
+                sScriptMgr->OnAuraStackAmountChange(application->GetTarget(), this, oldStackAmount);
+    }
+
     Unit* caster = GetCaster();
 
     if (!caster)
@@ -2145,6 +2191,10 @@ bool Aura::CanStackWith(Aura const* existingAura) const
         // xinef: desecration lag fix - bound this condition to periodics
         if (sameCaster && GetSpellInfo()->Id == existingSpellInfo->Id && GetSpellInfo()->HasAura(SPELL_AURA_PERIODIC_DAMAGE))
             return false;
+        // CoA: a target takes ticks from one Reaper Deathwind (800174, 502989-503000) per caster.
+        uint32 const id = GetSpellInfo()->Id;
+        if (sameCaster && id == existingSpellInfo->Id && (id == 800174 || (id >= 502989 && id <= 503000)))
+            return false;
         return true;
     }
 
@@ -2176,6 +2226,7 @@ bool Aura::CanStackWith(Aura const* existingAura) const
     {
         case SPELL_GROUP_STACK_RULE_EXCLUSIVE:
         case SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST: // if it reaches this point, existing aura is lower/equal
+        case SPELL_GROUP_STACK_RULE_EXCLUSIVE_STRONGEST:
             return false;
         case SPELL_GROUP_STACK_RULE_EXCLUSIVE_FROM_SAME_CASTER:
             if (sameCaster)
@@ -3039,7 +3090,11 @@ void UnitAura::FillTargetMap(std::map<Unit*, uint8>& targets, Unit* caster)
                         }
                     case SPELL_EFFECT_APPLY_AREA_AURA_ENEMY:
                         {
-                            Acore::AnyAoETargetUnitInObjectRangeCheck u_check(GetUnitOwner(), GetUnitOwner(), radius); // No GetCharmer in searcher
+                            // CoA: an enemy area aura that reveals (MOD_STALKED, Spirit of the Hunt 707763) must reach
+                            // the stealthed and invisible enemies it exists to reveal; every other check still applies.
+                            bool const revealsHidden = GetSpellInfo()->HasAura(SPELL_AURA_MOD_STALKED);
+                            Acore::AnyAoETargetUnitInObjectRangeCheck u_check(GetUnitOwner(), GetUnitOwner(), radius,
+                                revealsHidden); // No GetCharmer in searcher
                             Acore::UnitListSearcher<Acore::AnyAoETargetUnitInObjectRangeCheck> searcher(GetUnitOwner(), targetList, u_check);
                             Cell::VisitObjects(GetUnitOwner(), searcher, radius);
                             break;
@@ -3120,14 +3175,15 @@ void DynObjAura::FillTargetMap(std::map<Unit*, uint8>& targets, Unit* /*caster*/
         SpellInfo const* spellInfo = GetSpellInfo();
         SpellEffectInfo const& effect = spellInfo->Effects[effIndex];
         UnitList targetList;
-        // CoA: Eldritch Obelisk (560322), Harvesting Grounds (707591), Shadra's Lair (804978, effect 2) and
-        // Deathwind's Spirit Realm trigger (effect 1, 582526) encode their ally selectors in EffectImplicitTargetA
-        // with TargetB unset.
+        // CoA: Eldritch Obelisk (560322), Harvesting Grounds (707591), Shadra's Lair (804978, effect 2), Tiki Splash
+        // (500478) and Deathwind's Spirit Realm trigger (effect 1, 582526) encode their ally selectors in
+        // EffectImplicitTargetA with TargetB unset.
         // Other spells also use this selector, so keep the exception scoped to these effects.
         bool const deathwindRank = spellInfo->Id == 800174 || (spellInfo->Id >= 502989 && spellInfo->Id <= 503000);
         bool const deathwindSpiritRealm = deathwindRank && effIndex == 1 && effect.TriggerSpell == 582526;
         bool const coaTargetAAlly = (spellInfo->Id == 560322 || spellInfo->Id == 707591 || spellInfo->Id == 804978 ||
-            deathwindSpiritRealm) && effect.TargetA.GetTarget() == TARGET_UNIT_DEST_AREA_ALLY;
+            spellInfo->Id == 500478 || deathwindSpiritRealm) &&
+            effect.TargetA.GetTarget() == TARGET_UNIT_DEST_AREA_ALLY;
         bool const targetBAlly = effect.TargetB.GetTarget() == TARGET_DEST_DYNOBJ_ALLY ||
             effect.TargetB.GetTarget() == TARGET_UNIT_DEST_AREA_ALLY;
         if (targetBAlly || coaTargetAAlly)

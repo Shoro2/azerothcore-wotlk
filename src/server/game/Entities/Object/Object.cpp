@@ -3498,6 +3498,7 @@ int32 WorldObject::ModSpellDuration(SpellInfo const* spellProto, Unit const* tar
         int32 durationMod;
         int32 durationMod_always = 0;
         int32 durationMod_not_stack = 0;
+        int32 durationMod_raised = 0;
 
         for (uint8 i = 1; i <= MECHANIC_ENRAGED; ++i)
         {
@@ -3507,6 +3508,13 @@ int32 WorldObject::ModSpellDuration(SpellInfo const* spellProto, Unit const* tar
             // Xinef: spells affecting movement imparing effects should not reduce duration if disoriented mechanic is present
             if (i == MECHANIC_SNARE && (mechanic & (1ULL << MECHANIC_DISORIENTED)))
                 continue;
+
+            // CoA: Witch Doctor fields (Graven Effigy 504767) raise crowd control durations, which the negative-only
+            // selection below would drop.
+            for (AuraEffect const* effect : target->GetAuraEffectsByType(SPELL_AURA_MECHANIC_DURATION_MOD))
+                if (effect->GetMiscValue() == int32(i) && effect->GetAmount() > 0 &&
+                    effect->GetSpellInfo()->SpellFamilyName == 19)
+                    durationMod_raised = std::max(durationMod_raised, effect->GetAmount());
 
             // Find total mod value (negative bonus)
             int32 new_durationMod_always = target->GetTotalAuraModifierByMiscValue(SPELL_AURA_MECHANIC_DURATION_MOD, i);
@@ -3527,6 +3535,8 @@ int32 WorldObject::ModSpellDuration(SpellInfo const* spellProto, Unit const* tar
 
         if (durationMod != 0)
             AddPct(duration, durationMod);
+        if (durationMod_raised != 0)
+            AddPct(duration, durationMod_raised);
 
         // there are only negative mods currently
         durationMod_always = target->GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_AURA_DURATION_BY_DISPEL, spellProto->Dispel);
@@ -3657,8 +3667,18 @@ SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* sp
 
     if (spellInfo->HasAttribute(SPELL_ATTR7_NO_ATTACK_MISS))
     {
+        // CoA: Boon of the Lion resists fear, charm and sleep, also from spells that cannot miss
+        constexpr uint64 boonMechanics =
+            (1ULL << MECHANIC_CHARM) | (1ULL << MECHANIC_FEAR) | (1ULL << MECHANIC_SLEEP);
+        if (victim->HasAura(504856) && (spellInfo->GetAllEffectsMechanicMask() & boonMechanics) &&
+            roll_chance_i(victim->GetMechanicResistChance(spellInfo)))
+            return SPELL_MISS_RESIST;
+
         return SPELL_MISS_NONE;
     }
+
+    if (victim->HasAura(806295))
+        return SPELL_MISS_MISS;
 
     SpellSchoolMask schoolMask = spellInfo->GetSchoolMask();
     int32 thisLevel = getLevelForTarget(victim);
@@ -3768,8 +3788,9 @@ SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* sp
     if (rand < tmp)
         return SPELL_MISS_RESIST;
 
-    // cast by caster in front of victim
-    if (!victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
+    // cast by caster in front of victim; CoA: Terrasurge's tooltip says it pierces deflection effects
+    bool const piercesDeflection = spellInfo->SpellFamilyName == 37 && spellInfo->GetFirstRankSpell()->Id == 681119;
+    if (!piercesDeflection && !victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
     {
         int32 deflect_chance = victim->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) * 100;
         tmp += deflect_chance;
@@ -4227,11 +4248,15 @@ Unit* WorldObject::GetMagicHitRedirectTarget(Unit* victim, SpellInfo const* spel
     }
 
     if (Unit* attacker = ToUnit())
-        if (Unit* magnet = sScriptMgr->SpellMagnetTarget(attacker, victim, spellInfo))
+    {
+        bool ignoreM2Los = false;
+        if (Unit* magnet = sScriptMgr->SpellMagnetTarget(attacker, victim, spellInfo, ignoreM2Los))
             if (magnet->IsAlive() && IsInMap(magnet) && InSamePhase(magnet) &&
                 spellInfo->CheckExplicitTarget(this, magnet) == SPELL_CAST_OK &&
-                IsValidAttackTarget(magnet, spellInfo) && IsWithinLOSInMap(magnet))
+                IsValidAttackTarget(magnet, spellInfo) &&
+                IsWithinLOSInMap(magnet, ignoreM2Los ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing))
                 return magnet;
+    }
 
     return victim;
 }

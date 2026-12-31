@@ -426,9 +426,9 @@ pAuraEffectHandler AuraEffectHandler[] =
     &AuraEffect::HandleModHealingDone,                            //345 SPELL_AURA_ASCENSION_MOD_SPELL_POWER_FLAT
     nullptr,                                                      //346 unknown Ascension aura
     nullptr,                                                      //347 unknown Ascension aura
-    nullptr,                                                      //348 unknown Ascension aura
+    &AuraEffect::HandleNoImmediateEffect,                         //348 SPELL_AURA_ASCENSION_DEFEND_DURING_CAST
     nullptr,                                                      //349 unknown Ascension aura
-    &AuraEffect::HandleNoImmediateEffect,                         //350 SPELL_AURA_ASCENSION_MOD_CRIT_CHANCE
+    &AuraEffect::HandleAscensionModCritChance,                    //350 SPELL_AURA_ASCENSION_MOD_CRIT_CHANCE
     nullptr,                                                      //351 unknown Ascension aura
     nullptr,                                                      //352 unknown Ascension aura
     nullptr,                                                      //353 unknown Ascension aura
@@ -1270,6 +1270,11 @@ float AuraEffect::CalcPeriodicCritChance(Unit const* caster, Unit const* target)
                     if (GetSpellInfo()->SpellFamilyFlags[0] & 0x100000)
                         critChance = modOwner->SpellDoneCritChance(nullptr, GetSpellInfo(), GetSpellInfo()->GetSchoolMask(), BASE_ATTACK, true);
                     break;
+                case 38:
+                    if (GetSpellInfo()->Id == 653210 || GetSpellInfo()->Id == 520097)
+                        critChance = modOwner->SpellDoneCritChance(nullptr, GetSpellInfo(),
+                            GetSpellInfo()->GetSchoolMask(), BASE_ATTACK, true);
+                    break;
             }
         }
     }
@@ -1414,6 +1419,17 @@ bool AuraEffect::CheckEffectProc(AuraApplication* aurApp, ProcEventInfo& eventIn
     SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
     switch (GetAuraType())
     {
+        case SPELL_AURA_ASCENSION_PROC_PERCENT_EVENT:
+            // Tempest Calling (Stormbringer). CoA's other users of this aura are Warcraft Reborn item and talent rows.
+            if (GetId() == 707615)
+            {
+                Unit* owner = aurApp->GetTarget();
+                Unit* target = eventInfo.GetActionTarget();
+                DamageInfo const* damage = eventInfo.GetDamageInfo();
+                return owner && owner->IsPlayer() && target && target != owner && damage && damage->GetDamage() &&
+                    GetAmount() > 0 && eventInfo.GetActor() == owner;
+            }
+            break;
         case SPELL_AURA_MOD_CONFUSE:
         case SPELL_AURA_MOD_FEAR:
         case SPELL_AURA_MOD_STUN:
@@ -1513,6 +1529,9 @@ void AuraEffect::HandleProc(AuraApplication* aurApp, ProcEventInfo& eventInfo)
         case SPELL_AURA_DUMMY:
         case SPELL_AURA_PROC_TRIGGER_SPELL:
             HandleProcTriggerSpellAuraProc(aurApp, eventInfo);
+            break;
+        case SPELL_AURA_ASCENSION_PROC_PERCENT_EVENT:
+            HandleAscensionPercentEventProc(aurApp, eventInfo);
             break;
         case SPELL_AURA_PROC_TRIGGER_SPELL_WITH_VALUE:
             HandleProcTriggerSpellWithValueAuraProc(aurApp, eventInfo);
@@ -2335,6 +2354,8 @@ void AuraEffect::HandleAuraModShapeshift(AuraApplication const* aurApp, uint8 mo
         if (PowerType != POWER_MANA)
         {
             uint32 oldPower = target->GetPower(PowerType);
+            bool const powerAlreadyActive = target->IsPlayer() && IsAscensionClass(target->getClass()) &&
+                target->HasActivePowerType(PowerType);
             // reset power to default values only at power change
             if (target->getPowerType() != PowerType)
             {
@@ -2343,7 +2364,12 @@ void AuraEffect::HandleAuraModShapeshift(AuraApplication const* aurApp, uint8 mo
                 // FL: only for players of the Ascension classes; a stock druid keeps its stored maximum.
                 if (Player* player = target->ToPlayer())
                     if (IsAscensionClass(player->getClass()))
+                    {
                         player->UpdateMaxPower(PowerType);
+                        // CoA: a form keeps the power its class already uses, and never lowers the energy left
+                        if (powerAlreadyActive || (PowerType == POWER_ENERGY && oldPower > target->GetPower(POWER_ENERGY)))
+                            target->SetPower(PowerType, std::min(oldPower, target->GetMaxPower(PowerType)));
+                    }
             }
 
             switch (form)
@@ -3452,7 +3478,9 @@ void AuraEffect::HandleAuraModPacify(AuraApplication const* aurApp, uint8 mode, 
     else
     {
         // do not remove unit flag if there are more than this auraEffect of that kind on unit on unit
-        if (target->HasPacifyAura() || target->HasPacifySilenceAura())
+        constexpr uint32 Liquify = 806310;
+        if (target->HasPacifyAura() || target->HasPacifySilenceAura() ||
+            (target->IsPlayer() && target->getClass() == CLASS_SON_OF_ARUGAL && target->HasAura(Liquify)))
             return;
         target->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
     }
@@ -5062,6 +5090,22 @@ void AuraEffect::HandleAscensionModHitChanceAll(AuraApplication const* aurApp, u
 {
     HandleModHitChance(aurApp, mode, apply);
     HandleModSpellHitChance(aurApp, mode, apply);
+}
+
+// Ascension's unconditional crit-chance aura (e.g. Skirmish, #10401) is read live at melee/ranged/spell
+// crit-roll time, but carried HandleNoImmediateEffect, so the displayed crit percentage never moved.
+void AuraEffect::HandleAscensionModCritChance(AuraApplication const* aurApp, uint8 mode, bool /*apply*/) const
+{
+    if (!(mode & (AURA_EFFECT_HANDLE_CHANGE_AMOUNT_MASK | AURA_EFFECT_HANDLE_STAT)))
+        return;
+
+    Player* target = aurApp->GetTarget()->ToPlayer();
+    if (!target)
+        return;
+
+    target->UpdateCritPercentage(BASE_ATTACK);
+    target->UpdateCritPercentage(OFF_ATTACK);
+    target->UpdateCritPercentage(RANGED_ATTACK);
 }
 
 void AuraEffect::HandleModSpellHitChance(AuraApplication const* aurApp, uint8 mode, bool apply) const
@@ -6783,7 +6827,9 @@ void AuraEffect::HandlePeriodicDamageAurasTick(Unit* target, Unit* caster) const
 
     int32 dmg = damage;
     int32 mitigatedDamage = cleanDamage.mitigated_damage;
-    if (CanApplyResilience())
+    // CoA: resilience does not reduce what a player of the classes 12-32 does to himself, unless it was reflected
+    if (CanApplyResilience() && (target->GetGUID() != GetCasterGUID() || GetBase()->IsReflected() ||
+        !target->IsPlayer() || !IsAscensionClass(target->getClass())))
     {
         int32 resilienceReduction = dmg;
         Unit::ApplyResilience(target, nullptr, &resilienceReduction, crit, CR_CRIT_TAKEN_SPELL);
@@ -6880,7 +6926,9 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster) c
 
     int32 dmg = damage;
     int32 cleanDamageAmount = cleanDamage.mitigated_damage;
-    if (CanApplyResilience())
+    // CoA: resilience does not reduce what a player of the classes 12-32 does to himself, unless it was reflected
+    if (CanApplyResilience() && (target->GetGUID() != GetCasterGUID() || GetBase()->IsReflected() ||
+        !target->IsPlayer() || !IsAscensionClass(target->getClass())))
     {
         int32 resilienceReduction = dmg;
         Unit::ApplyResilience(target, nullptr, &resilienceReduction, crit, CR_CRIT_TAKEN_SPELL);
@@ -7034,7 +7082,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
             if (AuraEffect* aurEff = caster->GetAuraEffect(SPELL_AURA_ADD_PCT_MODIFIER, SPELLFAMILY_WARLOCK, 89, 0))
                 AddPct(TakenTotalMod, aurEff->GetAmount());
 
-        damage = uint32(target->CountPctFromMaxHealth(damage));
+        damage = uint32(CalculatePct(target->GetMaxHealthWithoutBonus(), damage));
         damage = uint32(damage * TakenTotalMod);
     }
     else
@@ -7068,8 +7116,10 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
 
     HealInfo healInfo(caster, target, heal, GetSpellInfo(), GetSpellInfo()->GetSchoolMask());
     Unit::CalcHealAbsorb(healInfo);
+    uint32 const previousHealth = target->GetHealth();
     int32 gain = Unit::DealHeal(caster, target, healInfo.GetHeal());
     healInfo.SetEffectiveHeal(gain);
+    sScriptMgr->OnHealResolved(healInfo, target->GetHealth() - std::min(target->GetHealth(), previousHealth));
 
     SpellPeriodicAuraLogInfo pInfo(this, healInfo.GetHeal(), healInfo.GetHeal() - healInfo.GetEffectiveHeal(), healInfo.GetAbsorb(), 0, 0.0f, crit);
     target->SendPeriodicAuraLog(&pInfo);
@@ -7117,7 +7167,7 @@ void AuraEffect::HandlePeriodicManaLeechAuraTick(Unit* target, Unit* caster) con
 {
     Powers PowerType = Powers(GetMiscValue());
 
-    if (!caster || !caster->IsAlive() || !target->IsAlive() || !target->HasActivePowerType(PowerType))
+    if (!caster || !caster->IsAlive() || !target->IsAlive() || !target->CanLosePowerToSpell(PowerType))
         return;
 
     if (target->IsImmunedToAuraPeriodicTick(caster, GetSpellInfo()))
@@ -7166,7 +7216,10 @@ void AuraEffect::HandlePeriodicManaLeechAuraTick(Unit* target, Unit* caster) con
     }
 
     // remove CC auras
-    target->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TAKE_DAMAGE, 0, false, caster, GetId());
+    // CoA: some drains of the class families leave crowd control alone
+    if (GetSpellInfo()->SpellFamilyName <= SPELLFAMILY_PET ||
+        !GetSpellInfo()->HasAttribute(SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS))
+        target->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TAKE_DAMAGE, 0, false, caster, GetId());
 
     // Drain Mana
     if (m_spellInfo->SpellFamilyName == SPELLFAMILY_WARLOCK
@@ -7257,7 +7310,7 @@ void AuraEffect::HandlePeriodicPowerBurnAuraTick(Unit* target, Unit* caster) con
 {
     Powers PowerType = Powers(GetMiscValue());
 
-    if (!caster || !target->IsAlive() || !target->HasActivePowerType(PowerType))
+    if (!caster || !target->IsAlive() || !target->CanLosePowerToSpell(PowerType))
         return;
 
     if (target->IsImmunedToDamage(caster, GetSpellInfo()))
@@ -7367,6 +7420,22 @@ void AuraEffect::HandleProcTriggerSpellWithValueAuraProc(AuraApplication* aurApp
     {
         LOG_DEBUG("spells.aura", "AuraEffect::HandleProcTriggerSpellWithValueAuraProc: Could not trigger spell {} from aura {} proc, because the spell does not have an entry in Spell.dbc.", triggerSpellId, GetId());
     }
+}
+
+void AuraEffect::HandleAscensionPercentEventProc(AuraApplication* aurApp, ProcEventInfo& eventInfo)
+{
+    if (GetId() != 707615)
+        return;
+    Unit* owner = aurApp->GetTarget();
+    Unit* target = eventInfo.GetActionTarget();
+    DamageInfo const* damage = eventInfo.GetDamageInfo();
+    uint32 const trigger = GetSpellInfo()->Effects[GetEffIndex()].TriggerSpell;
+    if (!owner || !target || !damage || !damage->GetDamage() || GetAmount() <= 0 || !sSpellMgr->GetSpellInfo(trigger))
+        return;
+    int32 const amount = int32(std::min<uint64>(std::numeric_limits<int32>::max(),
+        uint64(damage->GetDamage()) * uint32(GetAmount()) / 100));
+    if (amount)
+        owner->CastCustomSpell(target, trigger, &amount, nullptr, nullptr, true, nullptr, this);
 }
 
 void AuraEffect::HandleProcTriggerDamageAuraProc(AuraApplication* aurApp, ProcEventInfo& eventInfo)

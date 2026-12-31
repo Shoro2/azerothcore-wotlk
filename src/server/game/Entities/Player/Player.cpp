@@ -1002,6 +1002,8 @@ uint32 Player::EnvironmentalDamage(EnviromentalDamage type, uint32 damage)
             break;
     }
 
+    sScriptMgr->OnPlayerModifyEnvironmentalDamage(this, type, damage, absorb);
+
     Unit::DealDamageMods(this, damage, &absorb);
 
     WorldPackets::CombatLog::EnvironmentalDamageLog packet;
@@ -2260,7 +2262,9 @@ void Player::Regenerate(Powers power)
     // Mana regen calculated in Player::UpdateManaRegen(), energy regen calculated in Player::UpdateEnergyRegen()
     if (power != POWER_MANA && power != POWER_ENERGY)
     {
-        addvalue *= GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_POWER_REGEN_PERCENT, power);
+        // CoA: a decay (rage out of combat) is not scaled by the regeneration bonuses of these classes
+        if (addvalue > 0.0f || !IsAscensionClass(getClass()))
+            addvalue *= GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_POWER_REGEN_PERCENT, power);
 
         // Butchery requires combat for this effect
         if (power != POWER_RUNIC_POWER || IsInCombat())
@@ -2359,7 +2363,8 @@ void Player::RegenerateHealth()
         }
         else if (HasRegenDuringCombatAura())
         {
-            ApplyPct(addvalue, GetTotalAuraModifier(SPELL_AURA_MOD_REGEN_DURING_COMBAT));
+            int32 regenPct = GetTotalAuraModifier(SPELL_AURA_MOD_REGEN_DURING_COMBAT);
+            ApplyPct(addvalue, IsAscensionClass(getClass()) ? std::clamp(regenPct, 0, 100) : regenPct);
         }
     }
 
@@ -3625,8 +3630,10 @@ bool Player::UpdateActiveSpellRanks(uint32 spellId)
 
                     if (IsInWorld() && !handOn)
                     {
+                        // CoA: the client holds a rank shown as its temporary replacement only under that replacement.
+                        uint32 const shown = GetSupersedingSpell(nextSpellInfo->Id);
                         WorldPacket data(SMSG_SUPERCEDED_SPELL, 4 + 4);
-                        data << uint32(nextSpellInfo->Id);
+                        data << uint32(shown ? shown : nextSpellInfo->Id);
                         data << uint32(spellInfo->Id);
                         SendDirectMessage(&data);
                     }
@@ -3809,8 +3816,29 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
     uint16 maxskill = GetMaxSkillValueForLevel();
     SpellLearnSkillNode const* spellLearnSkill = sSpellMgr->GetSpellLearnSkill(spellId);
     SkillLineAbilityMapBounds skill_bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
-    // xinef: set appropriate skill value
+    auto abilityMatchesPlayer = [this](SkillLineAbilityEntry const* ability)
+    {
+        return !IsAscensionClass(getClass()) ||
+            ((!ability->ClassMask || (ability->ClassMask & getClassMask())) &&
+             (!ability->RaceMask || (ability->RaceMask & getRaceMask())));
+    };
+    bool learnSkillMatchesPlayer = true;
     if (spellLearnSkill)
+    {
+        bool learnSkillHasAbility = false;
+        bool learnSkillAbilityMatches = false;
+        for (SkillLineAbilityMap::const_iterator _spell_idx = skill_bounds.first; _spell_idx != skill_bounds.second; ++_spell_idx)
+        {
+            if (_spell_idx->second->SkillLine != spellLearnSkill->skill)
+                continue;
+
+            learnSkillHasAbility = true;
+            learnSkillAbilityMatches = learnSkillAbilityMatches || abilityMatchesPlayer(_spell_idx->second);
+        }
+        learnSkillMatchesPlayer = !learnSkillHasAbility || learnSkillAbilityMatches;
+    }
+    // xinef: set appropriate skill value
+    if (spellLearnSkill && learnSkillMatchesPlayer)
     {
         uint32 skill_value = GetPureSkillValue(spellLearnSkill->skill);
         uint32 skill_max_value = GetPureMaxSkillValue(spellLearnSkill->skill);
@@ -3835,7 +3863,7 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
 
             /// @todo confirm if rogues start wth lockpicking skill at level 1 but only recieve the spell to use it at level 16
             // Added for runeforging, it is confirmed via sniff that this happens when death knights learn the spell, not on character creation.
-            if ((_spell_idx->second->AcquireMethod == SKILL_LINE_ABILITY_LEARNED_ON_SKILL_LEARN && !HasSkill(pSkill->id)) || ((pSkill->id == SKILL_LOCKPICKING || pSkill->id == SKILL_RUNEFORGING) && _spell_idx->second->TrivialSkillLineRankHigh == 0))
+            if (abilityMatchesPlayer(_spell_idx->second) && ((_spell_idx->second->AcquireMethod == SKILL_LINE_ABILITY_LEARNED_ON_SKILL_LEARN && !HasSkill(pSkill->id)) || ((pSkill->id == SKILL_LOCKPICKING || pSkill->id == SKILL_RUNEFORGING) && _spell_idx->second->TrivialSkillLineRankHigh == 0)))
                 LearnDefaultSkill(pSkill->id, 0);
 
             if (pSkill->id == SKILL_MOUNTS && !Has310Flyer(false))
@@ -3887,14 +3915,20 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
     bool const added = addSpell(spellId, specMask, true, temporary, learnFromSkill);
     if (added)
     {
+        uint32 const replacementBeforeHook = GetSupersedingSpell(spellId);
         sScriptMgr->OnPlayerLearnSpell(this, spellId);
+        uint32 const replacementAfterHook = GetSupersedingSpell(spellId);
 
         // pussywizard: a system message "you have learnt spell X (rank Y)"
         // Player::_addSpell already sent this packet for a temporary learn that did not come from a skill line,
         // and Player::removeSpell answers such a grant with a single SMSG_REMOVED_SPELL. Announcing it twice
         // leaves the client one extra copy of the spell per grant/revoke cycle, which both hides the real
         // spellbook entry behind duplicates and keeps the client believing a revoked spell is still known.
-        if (IsInWorld() && (!temporary || learnFromSkill))
+        // CoA: a replacement that the learn hook sets up reaches the client as SMSG_SUPERCEDED_SPELL; announcing the
+        // original as well leaves both rows in the spellbook until relog. A swap on the action bar only is no such
+        // supersede: the client still has to be told about the original.
+        bool const supersededByHook = replacementAfterHook && replacementAfterHook != replacementBeforeHook;
+        if (IsInWorld() && (!temporary || learnFromSkill) && !supersededByHook)
             SendLearnPacket(spellId, true);
     }
 
@@ -4133,6 +4167,22 @@ void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTempora
         sScriptMgr->OnPlayerForgotSpell(this, spell_id);
         if (sendPacket)
             SendLearnPacket(spell_id, false);
+    }
+
+    // CoA: a forgotten spell left on the bar stays clickable until the next login drops it there.
+    if (IsAscensionClass(getClass()) && !onlyTemporary && removeSpecMask == SPEC_MASK_ALL && IsInWorld() &&
+        !HasSpell(spell_id))
+    {
+        bool barChanged = false;
+        for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
+            if (ActionButton const* action = GetActionButton(button);
+                action && action->GetType() == ACTION_BUTTON_SPELL && action->GetAction() == spell_id)
+            {
+                removeActionButton(button);
+                barChanged = true;
+            }
+        if (barChanged)
+            SendInitialActionButtons();
     }
 }
 
@@ -8224,7 +8274,9 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32 
             }
             else if (chance > 100.0f)
             {
-                chance = GetWeaponProcChance(attType);
+                // CoA: an auto shot procs a weapon enchant like a melee swing; the stock classes keep the original chance
+                chance = attType == RANGED_ATTACK && IsAscensionClass(getClass())
+                    ? GetAttackTime(RANGED_ATTACK) * 1.8f / 1000.0f : GetWeaponProcChance(attType);
             }
 
             if (roll_chance_f(chance) && sScriptMgr->OnCastItemCombatSpell(this, target, spellInfo, item))
@@ -10238,9 +10290,14 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
 
         if (pet->isControlled())
         {
-            WorldPacket data(SMSG_PET_SPELLS, 8);
-            data << uint64(0);
-            SendDirectMessage(&data);
+            // Conquest of Azeroth: the possess bar (e.g. a Tinker's Destructo-Bot) is also sent as
+            // SMSG_PET_SPELLS, so clearing the pet bar while possessing would take it away.
+            if (!isPossessing() || !IsAscensionClass(getClass()))
+            {
+                WorldPacket data(SMSG_PET_SPELLS, 8);
+                data << uint64(0);
+                SendDirectMessage(&data);
+            }
 
             if (GetGroup())
                 SetGroupUpdateFlag(GROUP_UPDATE_PET);
@@ -10995,8 +11052,13 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
                 (!IsAscensionClass(getClass()) || AuraAlsoModifiesCastingTime(mod->ownerAura)))
                 return;
 
-            // xinef: those two mods should be multiplicative (Glyph of Renew)
-            if (mod->op == SPELLMOD_DAMAGE || mod->op == SPELLMOD_DOT)
+            // xinef: those two mods should be multiplicative (Glyph of Renew);
+            // Ascension's damage-by-victim mods too, except Chronomancer Ripple/Shatter Echo
+            bool const chronomancerAdditiveDamage = mod->op == SPELLMOD_DAMAGE && spellInfo->SpellFamilyName == 28 &&
+                (spellId == 806298 || sSpellMgr->GetFirstSpellInChain(spellId) == 804503);
+            if (!chronomancerAdditiveDamage &&
+                (mod->op == SPELLMOD_DAMAGE || mod->op == SPELLMOD_DOT ||
+                 mod->op == SPELLMOD_DAMAGE_VS_PLAYERS || mod->op == SPELLMOD_DAMAGE_VS_CREATURES))
                 totalmul *= CalculatePct(1.0f, 100.0f + mod->value);
             else
                 totalmul += CalculatePct(1.0f, mod->value);
@@ -11038,6 +11100,10 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
                 basevalue = T(std::max(0.0, double(basevalue) - 60000.0));
         }
     }
+
+    if (spell && op == SPELLMOD_DAMAGE && spell->GetSpellInfo()->Id == spellId && !temporaryPet)
+        if (uint64 const nightmare = spell->GetScriptValue(AscensionBloodmage::NightmareTalent))
+            totalmul *= CalculatePct(1.0f, 100.0f + float(nightmare));
 
     for (auto mod : m_spellMods[op])
     {
@@ -11708,6 +11774,8 @@ void Player::InitDataForForm(bool reapplyMods)
     else
         SetRegularAttackTime();
 
+    Powers const previousPower = getPowerType();
+    uint32 const savedEnergy = GetPower(POWER_ENERGY);
     switch (form)
     {
         case FORM_GHOUL:
@@ -11745,6 +11813,14 @@ void Player::InitDataForForm(bool reapplyMods)
                 }
                 break;
             }
+    }
+
+    if (IsAscensionClass(getClass()) && getPowerType() != previousPower)
+    {
+        UpdateMaxPower(getPowerType());
+        // Preserve current Energy above base 100 after max-Energy bonuses are restored.
+        if (getPowerType() == POWER_ENERGY && savedEnergy > GetPower(POWER_ENERGY))
+            SetPower(POWER_ENERGY, std::min(savedEnergy, GetMaxPower(POWER_ENERGY)));
     }
 
     // update auras at form change, ignore this at mods reapply (.reset stats/etc) when form not change.
@@ -13675,7 +13751,9 @@ bool Player::HasItemFitToSpellRequirements(SpellInfo const* spellInfo, Item cons
                     bool hasWeaponInSlot = false;
                     for (uint8 i = EQUIPMENT_SLOT_MAINHAND; i < EQUIPMENT_SLOT_TABARD; ++i)
                         if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-                            if (item != ignoreItem && item->IsFitToSpellRequirements(spellInfo))
+                            if (item != ignoreItem &&
+                                (!ignoreItem || !IsAscensionClass(getClass()) || CanUseAttackType(GetAttackBySlot(i))) &&
+                                item->IsFitToSpellRequirements(spellInfo))
                             {
                                 hasWeaponInSlot = true;
                                 break;
@@ -14605,6 +14683,7 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
     if (!previousOnBar && previous != original && (previous != replacement || onBar))
         EndTemporarySpellReplacementsOnBar(previous, false);
 
+    m_temporarySpellReplacementCastAs.erase(original);
     if (clearing)
     {
         m_temporarySpellReplacements.erase(original);
@@ -14642,6 +14721,16 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
         SendTemporarySpellReplacementBar(original);
 }
 
+void Player::SetTemporarySpellReplacements(std::vector<TemporarySpellReplacementChange> const& changes)
+{
+    for (TemporarySpellReplacementChange const& change : changes)
+    {
+        SetTemporarySpellReplacement(change.Original, change.Replacement, change.Redirect);
+        if (change.CastAs && change.Replacement && GetTemporarySpellReplacement(change.Original) == change.Replacement)
+            m_temporarySpellReplacementCastAs[change.Original] = change.CastAs;
+    }
+}
+
 uint32 Player::GetTemporarySpellReplacement(uint32 original) const
 {
     auto itr = m_temporarySpellReplacements.find(original);
@@ -14655,6 +14744,10 @@ uint32 Player::GetTemporarySpellReplacement(uint32 original) const
 // replacement keeps FL's behaviour - the request is redirected to the replacement (OI-7).
 uint32 Player::GetCastReplacement(uint32 original) const
 {
+    auto const castAs = m_temporarySpellReplacementCastAs.find(original);
+    if (castAs != m_temporarySpellReplacementCastAs.end() && HasActiveSpell(castAs->second) &&
+        GetTemporarySpellReplacement(original) != original)
+        return castAs->second;
     if (m_temporarySpellReplacementKeepsCast.count(original))
         return original;
     return GetTemporarySpellReplacement(original);

@@ -215,12 +215,20 @@ class spell_hun_generic_scaling : public AuraScript
         {
             // xinef: by default 22% of RAP
             int32 modifier = 22;
+            // CoA: a Primalist's pet takes 57% of the owner's melee attack power instead, fitted to the pet melee
+            // damage observed on the original CoA server.
+            bool const primalistOwner = owner->getClass() == CLASS_WILDWALKER;
+            float primalistModifier = 57.0f;
 
             // xinef: Wild Hunt bonus for AP
             if (AuraEffect* wildHuntEff = GetUnitOwner()->GetDummyAuraEffect(SPELLFAMILY_PET, 3748, EFFECT_1))
+            {
                 AddPct(modifier, wildHuntEff->GetAmount());
+                AddPct(primalistModifier, wildHuntEff->GetAmount());
+            }
 
-            amount = CalculatePct(std::max<int32>(0, owner->GetTotalAttackPowerValue(RANGED_ATTACK)), modifier);
+            amount = CalculatePct(std::max<int32>(0, owner->GetTotalAttackPowerValue(primalistOwner ? BASE_ATTACK : RANGED_ATTACK)),
+                primalistOwner ? primalistModifier : float(modifier));
 
             // Xinef: Hunter vs. Wild
             if (AuraEffect* HvWEff = owner->GetAuraEffect(SPELL_AURA_MOD_ATTACK_POWER_OF_STAT_PERCENT, SPELLFAMILY_HUNTER, 3647, EFFECT_0))
@@ -239,12 +247,17 @@ class spell_hun_generic_scaling : public AuraScript
         {
             // xinef: by default 12.87% of RAP
             float modifier = 12.87f;
+            // CoA: a Primalist's pet takes 14.7% of the owner's melee attack power as spell power.
+            bool const primalistOwner = owner->getClass() == CLASS_WILDWALKER;
+            if (primalistOwner)
+                modifier = 14.7f;
 
             // xinef: Wild Hunt bonus for AP
             if (AuraEffect* wildHuntEff = GetUnitOwner()->GetDummyAuraEffect(SPELLFAMILY_PET, 3748, EFFECT_1))
                 AddPct(modifier, wildHuntEff->GetAmount());
 
-            amount = CalculatePct(std::max<int32>(0, owner->GetTotalAttackPowerValue(RANGED_ATTACK)), modifier);
+            amount = CalculatePct(std::max<int32>(0,
+                owner->GetTotalAttackPowerValue(primalistOwner ? BASE_ATTACK : RANGED_ATTACK)), modifier);
 
             // xinef: Update appropriate player field
             if (owner->IsPlayer())

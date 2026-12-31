@@ -527,7 +527,7 @@ struct SpellNonMeleeDamage
     SpellNonMeleeDamage(Unit* _attacker, Unit* _target, SpellInfo const* _spellInfo, uint32 _schoolMask)
         : target(_target), attacker(_attacker), spellInfo(_spellInfo), damage(0), overkill(0), schoolMask(_schoolMask),
           absorb(0), resist(0), periodicLog(false), unused(false), blocked(0), HitInfo(0), cleanDamage(0),
-          skipCombat(false)
+          skipCombat(false), reflected(false)
     {}
 
     Unit* target;
@@ -545,6 +545,7 @@ struct SpellNonMeleeDamage
     // Used for help
     uint32 cleanDamage;
     bool skipCombat;
+    bool reflected;
 };
 
 struct SpellPeriodicAuraLogInfo
@@ -600,6 +601,13 @@ enum class SearchMethod
 {
     MatchAll,
     MatchAny
+};
+
+enum class ExclusiveAuraRules : uint8
+{
+    All,
+    HighestOnly,
+    StrongestOnly
 };
 
 typedef std::list<Player*> SharedVisionList;
@@ -882,7 +890,8 @@ public:
 
     bool isTargetableForAttack(bool checkFakeDeath = true, Unit const* byWho = nullptr) const;
     bool IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell = nullptr) const;
-    bool _IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell, WorldObject const* obj = nullptr) const;
+    bool _IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell, WorldObject const* obj = nullptr,
+        bool ignoreStealth = false) const;
     bool IsAreaEffectPvPBlocked(Unit const* target, SpellInfo const* bySpell) const;
     bool IsValidAssistTarget(Unit const* target) const;
     bool _IsValidAssistTarget(Unit const* target, SpellInfo const* bySpell) const;
@@ -1150,6 +1159,11 @@ public:
     // Health methods
     [[nodiscard]] uint32 GetHealth()    const { return GetUInt32Value(UNIT_FIELD_HEALTH); }
     [[nodiscard]] uint32 GetMaxHealth() const { return GetUInt32Value(UNIT_FIELD_MAXHEALTH); }
+    [[nodiscard]] uint32 GetBonusMaxHealth() const { return m_bonusMaxHealth; }
+    [[nodiscard]] uint32 GetMaxHealthWithoutBonus() const
+    {
+        return GetMaxHealth() > m_bonusMaxHealth ? GetMaxHealth() - m_bonusMaxHealth : GetMaxHealth();
+    }
     [[nodiscard]] float GetHealthPct() const { return GetMaxHealth() ? 100.f * GetHealth() / GetMaxHealth() : 0.0f; }
     int32 GetHealthGain(int32 dVal);
     [[nodiscard]] uint32 GetCreateHealth() const { return GetUInt32Value(UNIT_FIELD_BASE_HEALTH); }
@@ -1166,6 +1180,7 @@ public:
 
     void SetHealth(uint32 val);
     void SetMaxHealth(uint32 val);
+    void SetBonusMaxHealth(uint32 val);
     inline void SetFullHealth() { SetHealth(GetMaxHealth()); }
     int32 ModifyHealth(int32 val);
     // Health gained from spirit per 2s regen tick, by class and level
@@ -1176,6 +1191,8 @@ public:
     [[nodiscard]] Powers getPowerType() const { return Powers(GetByteValue(UNIT_FIELD_BYTES_0, 3)); }
     [[nodiscard]] virtual bool HasActivePowerType(Powers power) { return getPowerType() == power; }
     [[nodiscard]] bool CanReceivePowerFromSpell(Powers power);
+    [[nodiscard]] bool CanLosePowerToSpell(Powers power);
+    [[nodiscard]] bool HasNecromancerManaPool(Powers power) const;
     [[nodiscard]] Powers GetPowerTypeByAuraGroup(UnitMods unitMod) const;
 
     [[nodiscard]] uint32 GetPower(Powers power) const { return GetUInt32Value(static_cast<uint16>(UNIT_FIELD_POWER1) + power); }
@@ -1212,6 +1229,7 @@ public:
 
     [[nodiscard]] float GetUnitMissChance(WeaponAttackType attType) const;
     float GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victim) const;
+    [[nodiscard]] float GetMeleeDazeChance(Unit const* victim) const;
     bool HasAscensionConditionalCombatState(int32 state) const;
     int32 GetAscensionConditionalCombatModifier(Unit const* victim, SpellInfo const* spellInfo,
         AscensionConditionalCombatModifier modifier) const;
@@ -1315,6 +1333,9 @@ public:
     float SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, DamageEffectType damagetype);
     float GetSpellAttackPowerCoefficientMultiplier(SpellInfo const* spellInfo, bool periodic) const;
     float GetSpellAttackPowerCoefficientFlatBonus(SpellInfo const* spellInfo) const;
+    // Ascension's server-side coefficient and damage-by-victim spell modifiers (SPELLMOD_AP_COEFFICIENT and on)
+    float ApplyAscensionCoefficientMods(SpellInfo const* spellInfo, bool periodic, bool attackPower, float coeff) const;
+    void ApplyAscensionVictimDamageMods(SpellInfo const* spellInfo, Unit const* victim, float& damage) const;
     float GetSpellPowerCoefficientFlatBonus(SpellInfo const* spellInfo) const;
     uint32 SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint8 effIndex, float TotalMod = 0.0f, uint32 stack = 1);
     uint32 SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint32 stack = 1);
@@ -1418,9 +1439,14 @@ public:
     void SetAuraStack(uint32 spellId, Unit* target, uint32 stack);
 
     int32 GetHighestExclusiveSameEffectSpellGroupValue(AuraEffect const* aurEff, AuraType auraType, bool checkMiscValue = false, int32 miscValue = 0, bool ascensionFamiliesOnly = false) const;
-    bool IsHighestExclusiveAura(Aura const* aura, bool removeOtherAuraApplications = false);
-    // FL: casterGUID set = the caster's own auras of the group never bounce his cast (Spell::CheckCast asks him instead)
-    bool IsHighestExclusiveAuraEffect(SpellInfo const* spellInfo, AuraType auraType, int32 effectAmount, uint8 auraEffectMask, bool removeOtherAuraApplications = false, ObjectGuid casterGUID = ObjectGuid::Empty);
+    bool IsHighestExclusiveAura(Aura const* aura, bool removeOtherAuraApplications = false,
+        ExclusiveAuraRules comparedRules = ExclusiveAuraRules::All);
+    // FL: refreshingCasterGuid set = the caster's own auras of an exclusive-highest group never bounce his cast
+    // (Spell::CheckCast asks him instead). CoA: in an exclusive-strongest group only the same spell of his.
+    bool IsHighestExclusiveAuraEffect(SpellInfo const* spellInfo, AuraType auraType, int32 effectAmount,
+        int32 effectMiscValue, uint8 auraEffectMask, bool removeOtherAuraApplications = false,
+        ExclusiveAuraRules comparedRules = ExclusiveAuraRules::All,
+        ObjectGuid refreshingCasterGuid = ObjectGuid::Empty);
     // FL: the caster's own aura of an exclusive-highest group stronger than this cast's (the two amounts as compared)
     [[nodiscard]] AuraEffect const* GetOwnStrongerExclusiveAuraEffect(SpellInfo const* spellInfo, AuraType auraType, int32 effectAmount, uint8 auraEffectMask, Unit* caster, int32& activeAmount, int32& newAmount) const;
 
@@ -1594,6 +1620,7 @@ public:
     [[nodiscard]] int32 GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const;
 
     [[nodiscard]] int32 GetTotalAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask) const;
+    [[nodiscard]] int32 GetTotalCritDamageBonusAuraModifier(uint32 schoolMask, SpellDmgClass dmgClass) const;
     [[nodiscard]] float GetTotalAuraMultiplierByMiscMask(AuraType auratype, uint32 misc_mask) const;
     [[nodiscard]] float GetHealthBasedDamageTakenMultiplier() const;
     [[nodiscard]] float GetAscensionNormalTuningDamageMultiplier(Unit const* victim, uint32 schoolMask) const;
@@ -1661,6 +1688,8 @@ public:
     // we can skip channeled or delayed checks using flags
     [[nodiscard]] bool IsNonMeleeSpellCast(bool withDelayed, bool skipChanneled = false, bool skipAutorepeat = false, bool isAutoshoot = false, bool skipInstant = true, bool skipGeneric = false) const;
     [[nodiscard]] bool HasManastormMovementGrace() const;
+    void GrantFormLandingGrace(Milliseconds duration);
+    [[nodiscard]] bool HasFormLandingGrace() const;
 
     // set withDelayed to true to interrupt delayed spells too
     // delayed+channeled spells are always interrupted
@@ -1802,7 +1831,7 @@ public:
     [[nodiscard]] bool IsActionPreventedByCasting() const;
     [[nodiscard]] bool CanCastDuringChannel(SpellInfo const* info) const;
     [[nodiscard]] bool CanDefendDuringChannel() const;
-    [[nodiscard]] bool CanDefendDuringCast() const;
+    [[nodiscard]] bool CanDefendDuringCast(Unit const* attacker = nullptr) const;
 
     [[nodiscard]] virtual bool CanEnterWater() const = 0;
     [[nodiscard]] virtual bool CanSwim() const;
@@ -1974,6 +2003,7 @@ public:
     // Mount methods
     [[nodiscard]] bool IsMounted() const { return HasUnitFlag(UNIT_FLAG_MOUNT); }
     [[nodiscard]] uint32 GetMountID() const { return GetUInt32Value(UNIT_FIELD_MOUNTDISPLAYID); }
+    [[nodiscard]] bool IsOnDivineSteed() const;
     void Mount(uint32 mount, uint32 vehicleId = 0, uint32 creatureEntry = 0);
     void Dismount();
     [[nodiscard]] bool IsInDisallowedMountForm() const;
@@ -2284,6 +2314,7 @@ protected:
     float m_auraPctModifiersGroup[UNIT_MOD_END][MODIFIER_TYPE_PCT_END];
     float m_weaponDamage[MAX_ATTACK][MAX_WEAPON_DAMAGE_RANGE][MAX_ITEM_PROTO_DAMAGES];
     bool m_canModifyStats;
+    uint32 m_bonusMaxHealth = 0;
 
     float m_speed_rate[MAX_MOVE_TYPE];
 
@@ -2361,6 +2392,7 @@ private:
     bool _isWalkingBeforeCharm;     ///< Are we walking before we were charmed?
     bool _isCombatDisallowed;
     bool _vehicleExitVoluntary{false}; // set by ExitVehicle while the CONTROL_VEHICLE aura removal runs _ExitVehicle
+    Milliseconds _formLandingGraceEnd{0};
 
     uint32 _lastExtraAttackSpell;
     std::unordered_map<ObjectGuid /*guid*/, uint32 /*count*/> extraAttacksTargets;

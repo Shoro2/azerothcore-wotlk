@@ -243,6 +243,7 @@ private:
     mutable std::unique_ptr<MultiSchoolModifierMap> _multiSchoolModifiers;
     std::unique_ptr<RedirectState> _redirectState;
     std::array<float, MAX_SPELL_SCHOOL> _singleSchoolModifiers;
+    bool _inTankStance = false;
     uint32 _updateTimer;
     bool _ownerCanHaveThreatList;
     bool _needClientUpdate;

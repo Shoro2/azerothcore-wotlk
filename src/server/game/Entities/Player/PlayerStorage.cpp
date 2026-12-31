@@ -272,13 +272,17 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
     }
     else
     {
+        Item const* mainItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+        ItemTemplate const* mainProto = mainItem ? mainItem->GetTemplate() : nullptr;
+        // CoA: titan grip only covers the weapon types it allows; the stock classes keep the original check
+        bool const twoHandUsed = IsAscensionClass(getClass())
+            ? mainProto && mainProto->InventoryType == INVTYPE_2HWEAPON && !CanTitanGrip(mainProto) : IsTwoHandUsed();
+
         // search free slot at first
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && !GetItemByPos(INVENTORY_SLOT_BAG_0, slots[i]))
-                // in case 2hand equipped weapon (without titan grip) offhand slot empty but not free
-                if (slots[i] != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed() ||
-                    (GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) &&
-                     CanUseTwoHandWithShield(GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND)->GetTemplate(), proto)))
+                // in case 2hand equipped weapon (not covered by titan grip) offhand slot empty but not free
+                if (slots[i] != EQUIPMENT_SLOT_OFFHAND || !twoHandUsed || CanUseTwoHandWithShield(mainProto, proto))
                     return slots[i];
 
         // if not found free and can swap return first appropriate from used
@@ -2523,11 +2527,11 @@ InventoryResult Player::CanRollNeedForItem(ItemTemplate const* proto) const
     if (proto->Class == ITEM_CLASS_ARMOR)
     {
         // Check for shields
-        if (proto->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD && !(
-            IsClass(CLASS_PALADIN, CLASS_CONTEXT_EQUIP_SHIELDS)
+        if (proto->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD && !(IsAscensionClass(getClass())
+            ? HasSkill(SKILL_SHIELD)
+            : (IsClass(CLASS_PALADIN, CLASS_CONTEXT_EQUIP_SHIELDS)
             || IsClass(CLASS_WARRIOR, CLASS_CONTEXT_EQUIP_SHIELDS)
-            || IsClass(CLASS_SHAMAN, CLASS_CONTEXT_EQUIP_SHIELDS)
-            || (IsAscensionClass(getClass()) && HasSkill(SKILL_SHIELD))))
+            || IsClass(CLASS_SHAMAN, CLASS_CONTEXT_EQUIP_SHIELDS))))
         {
             return EQUIP_ERR_NO_REQUIRED_PROFICIENCY;
         }
@@ -2567,7 +2571,7 @@ InventoryResult Player::CanRollNeedForItem(ItemTemplate const* proto) const
         }
         else if (IsClass(CLASS_WARRIOR, CLASS_CONTEXT_EQUIP_ARMOR_CLASS))
         {
-            if ((proto->HasStat(ITEM_MOD_SPELL_POWER) || proto->HasSpellPowerStat()))
+            if (!IsAscensionClass(getClass()) && (proto->HasStat(ITEM_MOD_SPELL_POWER) || proto->HasSpellPowerStat()))
             {
                 return EQUIP_ERR_CANT_DO_RIGHT_NOW;
             }
@@ -2583,7 +2587,7 @@ InventoryResult Player::CanRollNeedForItem(ItemTemplate const* proto) const
         }
         else if (IsClass(CLASS_ROGUE, CLASS_CONTEXT_EQUIP_ARMOR_CLASS))
         {
-            if (proto->HasStat(ITEM_MOD_SPELL_POWER) || proto->HasSpellPowerStat())
+            if (!IsAscensionClass(getClass()) && (proto->HasStat(ITEM_MOD_SPELL_POWER) || proto->HasSpellPowerStat()))
             {
                 return EQUIP_ERR_CANT_DO_RIGHT_NOW;
             }

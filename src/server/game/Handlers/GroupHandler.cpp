@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "AscensionMergedAuraIcons.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
@@ -62,6 +63,10 @@ namespace
         {
             if (count == MAX_AURAS_GROUP_UPDATE)
                 break;
+
+            // CoA: auras that share one buff icon are listed once.
+            if (Ascension::MergedAuraIcons::Resolve(*aurApp).hidden)
+                continue;
 
             list[count++] = { aurApp->GetBase()->GetId(), aurApp->GetClientFlags() };
         }

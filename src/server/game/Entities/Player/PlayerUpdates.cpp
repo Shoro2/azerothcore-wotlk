@@ -16,6 +16,8 @@
  */
 
 #include "AchievementMgr.h"
+#include "AscensionArmorPenetration.h"
+#include "AscensionGlobalCooldown.h"
 #include "BattlefieldMgr.h"
 #include "CellImpl.h"
 #include "Channel.h"
@@ -755,6 +757,8 @@ void Player::UpdateRating(CombatRating cr)
                                          (*i)->GetAmount()));
     if (amount < 0)
         amount = 0;
+    if (cr == CR_ARMOR_PENETRATION)
+        amount += int32(int64(amount) * AscensionArmorPenetration::GetRatingBonusPercent(this) / 100);
     SetUInt32Value(static_cast<uint16>(PLAYER_FIELD_COMBAT_RATING_1) + static_cast<uint16>(cr), uint32(amount));
 
     bool affectStats = CanModifyStats();
@@ -2657,7 +2661,8 @@ PendingSpellCastRequest::PendingSpellCastRequest(uint32 spellId, uint32 category
 
 bool Player::CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo, uint32 itemEntry /*= 0*/)
 {
-    if (GetSpellHistory()->HasGlobalCooldown(spellInfo))
+    if (GetSpellHistory()->HasGlobalCooldown(spellInfo) &&
+        !AscensionGlobalCooldown::IsUsableDuringGlobalCooldown(spellInfo))
         return false;
 
     if (GetSpellHistory()->GetRemainingCooldown(spellInfo, itemEntry) > GetSpellQueueWindow())
@@ -2684,6 +2689,13 @@ PendingSpellCastRequest const* Player::GetCastRequest(uint32 category) const
 bool Player::CanRequestSpellCast(SpellInfo const* spellInfo, uint32 itemEntry /*= 0*/)
 {
     if (!sWorld->getBoolConfig(CONFIG_SPELL_QUEUE_ENABLED))
+        return false;
+
+    // Category 233 is Warpdagger/Warp's dedicated 500 ms anti-double-tap lockout; queuing during
+    // that GCD defeats the guard and auto-teleports the player on reactivation.
+    constexpr uint32 WARPDAGGER_RECOVERY_CATEGORY = 233;
+    if (spellInfo->StartRecoveryCategory == WARPDAGGER_RECOVERY_CATEGORY &&
+        GetSpellHistory()->HasGlobalCooldown(spellInfo))
         return false;
 
     // Check for existing cast request with the same category

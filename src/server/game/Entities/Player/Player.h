@@ -1848,6 +1848,24 @@ public:
     // CoA b7c6b6dd (#6972): `redirect = false` keeps the client-side swap (the button shows `replacement`) but leaves a
     // cast request for `original` alone, see GetCastReplacement.
     void SetTemporarySpellReplacement(uint32 original, uint32 replacement, bool redirect = true);
+    // CoA #1231, #15697: several replacements at once, one entry per rank of an ability. With `CastAs` a request for
+    // `Original` casts that spell while the replacement stands (a lower rank's button casts the highest rank).
+    // Forgotten Land: `ClientSwap` changes nothing here. It keeps CoA from superseding every rank one by one, which
+    // SetTemporarySpellReplacement never does: one rank's supersede shows the target, the others swap on the bar.
+    struct TemporarySpellReplacementChange
+    {
+        uint32 Original = 0;
+        uint32 Replacement = 0;
+        bool Redirect = true;
+        bool ClientSwap = true;
+        uint32 CastAs = 0;
+    };
+    void SetTemporarySpellReplacements(std::vector<TemporarySpellReplacementChange> const& changes);
+    // True while `original` is swapped on the action bar only, so the client's spellbook does not show the target there.
+    [[nodiscard]] bool IsTemporarySpellReplacementServerOnly(uint32 original) const
+    {
+        return m_temporarySpellReplacementsOnBar.count(original) != 0;
+    }
     [[nodiscard]] uint32 GetTemporarySpellReplacement(uint32 original) const;
     // CoA b7c6b6dd (#6972): the spell the server casts for a client request for `original`. An alias published with
     // `redirect = false` returns `original` itself (the player may still choose it, e.g. Reclamation while Spirit
@@ -2031,6 +2049,7 @@ public:
     float GetManaBonusFromIntellect();
 
     bool UpdateStats(Stats stat) override;
+    [[nodiscard]] float GetExactStatValue(Stats stat) const;
     bool UpdateAllStats() override;
     void ApplySpellPenetrationBonus(int32 amount, bool apply);
     void UpdateResistances(uint32 school) override;
@@ -3053,6 +3072,9 @@ protected:
     // CoA b7c6b6dd: the originals whose replacement was set with redirect = false - a cast request for them is not
     // rewritten (GetCastReplacement). Kept in step with m_temporarySpellReplacements wherever an entry ends or moves.
     std::set<uint32> m_temporarySpellReplacementKeepsCast;
+    // The spell a cast request for the original becomes instead (SetTemporarySpellReplacements); only read while the
+    // original stands replaced.
+    std::map<uint32, uint32> m_temporarySpellReplacementCastAs;
     // Forgotten Land: the last SMSG_ACTION_BUTTONS was state 2, after which the client ignores every button write
     // until the next state-1 packet (ForgottenLand.exe 0x006D8750, Player_C +0x1954).
     mutable bool m_actionButtonsCleared{false};

@@ -369,6 +369,7 @@ enum SpellGroupStackRule
     SPELL_GROUP_STACK_RULE_EXCLUSIVE_FROM_SAME_CASTER,
     SPELL_GROUP_STACK_RULE_EXCLUSIVE_SAME_EFFECT,
     SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST,
+    SPELL_GROUP_STACK_RULE_EXCLUSIVE_STRONGEST,
     SPELL_GROUP_STACK_RULE_MAX
 };
 
@@ -631,7 +632,8 @@ bool IsPrimaryProfessionSkill(uint32 skill);
 
 inline bool IsProfessionSkill(uint32 skill)
 {
-    return  IsPrimaryProfessionSkill(skill) || skill == SKILL_FISHING || skill == SKILL_COOKING || skill == SKILL_FIRST_AID;
+    return  IsPrimaryProfessionSkill(skill) || skill == SKILL_FISHING || skill == SKILL_COOKING || skill == SKILL_FIRST_AID
+        || skill == SKILL_WOODCUTTING || skill == SKILL_WOODWORKING;
 }
 
 inline bool IsProfessionOrRidingSkill(uint32 skill)

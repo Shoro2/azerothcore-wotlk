@@ -24,6 +24,7 @@
  */
 
 #include "ThreatManager.h"
+#include "AscensionTankStances.h"
 #include "CombatManager.h"
 #include "Containers.h"
 #include "Creature.h"
@@ -38,6 +39,8 @@
 #include "TemporarySummon.h"
 #include "Unit.h"
 #include "UnitAI.h"
+#include "World.h"
+#include "WorldConfig.h"
 #include "WorldPacket.h"
 #include <algorithm>
 #include <boost/heap/fibonacci_heap.hpp>
@@ -982,6 +985,10 @@ void ThreatManager::RegisterForAIUpdate(ObjectGuid const& guid)
             break;
         }
     }
+
+    if (victimMgr._inTankStance)
+        threat *= sWorld->getRate(RATE_THREAT_TANK_STANCE);
+
     return threat;
 }
 
@@ -1069,6 +1076,10 @@ void ThreatManager::UpdateMySpellSchoolModifiers()
         _singleSchoolModifiers[i] = _owner->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT, 1 << i);
 
     _multiSchoolModifiers.reset();
+
+    Unit::AuraEffectList const& threatAuras = _owner->GetAuraEffectsByType(SPELL_AURA_MOD_THREAT);
+    _inTankStance = _owner->IsPlayer() && std::any_of(threatAuras.begin(), threatAuras.end(),
+        [](AuraEffect const* effect) { return Ascension::IsTankStanceAura(effect->GetId()); });
 }
 
 void ThreatManager::RegisterRedirectThreat(uint32 spellId, ObjectGuid const& victim, uint32 pct)

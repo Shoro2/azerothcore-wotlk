@@ -405,6 +405,11 @@ uint32 SpellEffectInfo::GetItemArmorSubclassMask() const
         return EffectIndex == EFFECT_1 && IsAura(SPELL_AURA_MOD_BASE_RESISTANCE_PCT) &&
             MiscValue == SPELL_SCHOOL_MASK_NORMAL && MiscValueB == 64 ? 64 : 0;
 
+    if (_spellInfo && _spellInfo->SpellFamilyName == 25 &&
+        (_spellInfo->Id == 301311 || _spellInfo->Id == 301360)) // Blessed Padding
+        return EffectIndex == EFFECT_0 && IsAura(SPELL_AURA_MOD_BASE_RESISTANCE_PCT) &&
+            MiscValue == SPELL_SCHOOL_MASK_NORMAL && MiscValueB == 8 ? 8 : 0;
+
     if (!_spellInfo || _spellInfo->SpellFamilyName != 24 || MiscValue != SPELL_SCHOOL_MASK_NORMAL)
         return 0;
 
@@ -880,17 +885,17 @@ std::array<SpellEffectInfo::StaticData, TOTAL_SPELL_EFFECTS> SpellEffectInfo::_d
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 165 SPELL_EFFECT_ASCENSION_MODIFY_COOLDOWN
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 166 SPELL_EFFECT_ASCENSION_RESTORE_BASE_MANA_PCT
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 167 unknown Ascension effect
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 168 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_CASTER,   TARGET_OBJECT_TYPE_UNIT}, // 168 SPELL_EFFECT_ASCENSION_PLAY_SPELL_VISUAL_KIT
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 169 SPELL_EFFECT_ASCENSION_SPREAD_AURA
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 170 SPELL_EFFECT_ASCENSION_SPREAD_AURA_2
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 171 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 171 SPELL_EFFECT_ASCENSION_MODIFY_AURA_CHARGES
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 172 unknown Ascension effect
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 173 SPELL_EFFECT_ASCENSION_REFRESH_AURA
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 174 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 174 SPELL_EFFECT_ASCENSION_PCT_DAMAGE
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 175 SPELL_EFFECT_ASCENSION_MODIFY_AURA_STACKS
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 176 SPELL_EFFECT_ASCENSION_MODIFY_AURA_STACKS_2
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 177 SPELL_EFFECT_ASCENSION_MODIFY_AURA_DURATION
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 178 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 178 SPELL_EFFECT_ASCENSION_TRIGGER_SPELL_DURATION
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 179 unknown Ascension effect
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 180 unknown Ascension effect
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 181 SPELL_EFFECT_ASCENSION_RESTORE_BASE_HEALTH_PCT
@@ -904,13 +909,13 @@ std::array<SpellEffectInfo::StaticData, TOTAL_SPELL_EFFECTS> SpellEffectInfo::_d
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 189 unknown Ascension effect
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 191 unknown Ascension effect
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 192 unknown Ascension effect
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 193 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 192 SPELL_EFFECT_ASCENSION_MODIFY_COOLDOWN_PCT
+    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 193 SPELL_EFFECT_ASCENSION_DELAYED_TRIGGER_SPELL
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 194 unknown Ascension effect
     {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 195 SPELL_EFFECT_ASCENSION_RESET_COOLDOWN
     {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 196 unknown Ascension effect
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 197 unknown Ascension effect
-    {EFFECT_IMPLICIT_TARGET_NONE,     TARGET_OBJECT_TYPE_NONE}, // 198 unknown Ascension effect
+    {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 197 SPELL_EFFECT_ASCENSION_MODIFY_FAMILY_COOLDOWN
+    {EFFECT_IMPLICIT_TARGET_EXPLICIT, TARGET_OBJECT_TYPE_UNIT}, // 198 SPELL_EFFECT_ASCENSION_MODIFY_FAMILY_DOT_DURATION
 });
 
 SpellInfo::SpellInfo(SpellEntry const* spellEntry)
@@ -1298,10 +1303,15 @@ bool SpellInfo::ComputeIsStackableWithRanks() const
     if (SpellName[0] && std::string_view(SpellName[0]).starts_with(RunicTattoos))
         return false;
 
-    // Pyromancer Ascensions (Executus, Ragnaros) are stance-bar spells whose ranks replace each other.
+    // Pyromancer Descensions/Ascensions (Executus, Ragnaros) are stance-bar spells whose ranks replace each other.
     constexpr std::string_view Ascensions = "Ascension of ";
-    if (SpellName[0] && std::string_view(SpellName[0]).starts_with(Ascensions))
-        return false;
+    constexpr std::string_view Descensions = "Descension of ";
+    if (SpellName[0])
+    {
+        std::string_view const name(SpellName[0]);
+        if (name.starts_with(Ascensions) || name.starts_with(Descensions))
+            return false;
+    }
 
     if (IsPassive())
         return false;
@@ -1561,6 +1571,11 @@ bool SpellInfo::IsAffectedBySpellMod(SpellModifier const* mod) const
         mod->spellId == 805750 && mod->op == SPELLMOD_JUMP_TARGETS && mod->type == SPELLMOD_FLAT &&
         mod->mask == flag96(0, 0x40000, 0);
 
+    bool const airEngravingMods = Id == 653226 && SpellFamilyName == 38 && mod->type == SPELLMOD_PCT &&
+        ((mod->op == SPELLMOD_ALL_EFFECTS &&
+          (mod->spellId == 705543 || mod->spellId == 706525 || mod->spellId == 712859)) ||
+         (mod->op == SPELLMOD_DAMAGE && mod->spellId == 807379));
+
     bool const bloodFueledAbsorb = Id == 560361 && mod->spellId == 705416 && mod->op == SPELLMOD_EFFECT1 &&
         mod->type == SPELLMOD_PCT;
 
@@ -1569,9 +1584,16 @@ bool SpellInfo::IsAffectedBySpellMod(SpellModifier const* mod) const
     bool const bwonsamdisEdgeSplash = Id == 802712 && mod->spellId == 712435 && mod->op == SPELLMOD_DAMAGE &&
         mod->type == SPELLMOD_PCT;
 
+    // Pyroclasm's copied DoT ignores caster damage modifiers so consumed burns are not
+    // double-dipped, but Ember spender crit talents (Pyromaniac, Arsonist) still apply
+    // when Lighting the Fuse enables its periodic critical strikes.
+    bool const pyroclasmCritMods = Id == 520826 && SpellFamilyName == 30 &&
+        ((mod->spellId == 500166 && mod->op == SPELLMOD_CRITICAL_CHANCE && mod->type == SPELLMOD_FLAT) ||
+         (mod->spellId == 301286 && mod->op == SPELLMOD_CRIT_DAMAGE_BONUS && mod->type == SPELLMOD_PCT));
+
     // xinef: dont check duration mod
-    if (mod->op != SPELLMOD_DURATION && !bandageGunTargets && !windSurgeTargets &&
-        !bloodFueledAbsorb && !bwonsamdisEdgeSplash)
+    if (mod->op != SPELLMOD_DURATION && !bandageGunTargets && !windSurgeTargets && !airEngravingMods &&
+        !bloodFueledAbsorb && !bwonsamdisEdgeSplash && !pyroclasmCritMods)
         if (!IsAffectedBySpellMods())
             return false;
 
@@ -1623,6 +1645,7 @@ bool SpellInfo::IsAffectedBySpellMod(SpellModifier const* mod) const
             case 807299: return root == 500146;
             case 800601: return root == 800357;
             case 680639: return Id == 680700;
+            case 803492: return mod->op == SPELLMOD_JUMP_TARGETS ? (root == 805629 || Id == 805639) : Id == 805639;
             default: break;
         }
     }
@@ -1652,7 +1675,9 @@ bool SpellInfo::IsAffectedBySpellMod(SpellModifier const* mod) const
         (mod->mask & flag96(0, 16384, 0)))
         return true;
 
-    return IsAffected(affectSpell->SpellFamilyName, mod->mask);
+    bool affected = IsAffected(affectSpell->SpellFamilyName, mod->mask);
+    sScriptMgr->OnSpellModFamilyMask(affectSpell, this, mod, affected);
+    return affected;
 }
 
 bool SpellInfo::CanPierceImmuneAura(SpellInfo const* auraSpellInfo) const
@@ -2179,7 +2204,8 @@ SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject co
     {
         if (!unitCaster || !unitCaster->HasAuraTypeWithAffectMask(SPELL_AURA_ABILITY_IGNORE_AURASTATE, this))
         {
-            if (TargetAuraState && !unitTarget->HasAuraState(AuraStateType(TargetAuraState), this, unitCaster))
+            if (TargetAuraState && !(implicit && AscensionTargetAuraStateOnlyPrimary) &&
+                !unitTarget->HasAuraState(AuraStateType(TargetAuraState), this, unitCaster))
                 return SPELL_FAILED_TARGET_AURASTATE;
 
             if (TargetAuraStateNot && unitTarget->HasAuraState(AuraStateType(TargetAuraStateNot), this, unitCaster))
@@ -3172,18 +3198,9 @@ uint32 SpellInfo::CalcCastTime(WorldObject* caster, Spell* spell) const
             castTime = CastTimeEntry->MinCastTime;
     }
 
-    // Ascension channels ranged-slot spells without a base cast time, such as Tinker's Gatling Gun, at once.
-    bool const artificersWand = SpellFamilyName == 28 && (Id == 561284 || (Id >= 561354 && Id <= 561357));
-    // Tinker shots (family 34, first ranks 500549 / 500235) keep their real cast time (CoA a936cec1 / #7085).
-    bool tinkerShot = false;
-    if (SpellFamilyName == 34)
-    {
-        uint32 const firstRank = GetFirstRankSpell()->Id;
-        tinkerShot = firstRank == 500549 || firstRank == 500235;
-    }
-    // FL: only in the Ascension class families; a stock channel (NPC Volley, Machine Gun) keeps its 500 ms.
-    if (HasAttribute(SPELL_ATTR0_USES_RANGED_SLOT) && !artificersWand && !tinkerShot &&
-        (!IsAutoRepeatRangedSpell()) && (castTime || !IsChanneled() || SpellFamilyName <= SPELLFAMILY_PET))
+    // CoA: in the Ascension class families the DBC cast time is the exact unhasted time of a ranged-slot spell.
+    // FL: the stock families keep the 500 ms of ranged preparation.
+    if (HasAttribute(SPELL_ATTR0_USES_RANGED_SLOT) && SpellFamilyName <= SPELLFAMILY_PET && !IsAutoRepeatRangedSpell())
         castTime += 500;
 
     if (caster)
@@ -3259,7 +3276,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
         {
             // health as power used
             case POWER_HEALTH:
-                powerCost += int32(CalculatePct(unitCaster->GetCreateHealth(), ManaCostPercentage));
+                powerCost += int32(CalculatePct(UsesMaxHealthForCost ? unitCaster->GetMaxHealth() : unitCaster->GetCreateHealth(), ManaCostPercentage));
                 break;
             case POWER_MANA:
                 powerCost += int32(CalculatePct(UsesMaxManaForCost ? unitCaster->GetMaxPower(POWER_MANA) : unitCaster->GetCreateMana(), ManaCostPercentage));

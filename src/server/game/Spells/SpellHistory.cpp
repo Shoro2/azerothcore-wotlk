@@ -642,6 +642,15 @@ void SpellHistory::ModifyCooldown(uint32 spellId, int32 cooldownModMs)
 
     if (Player* playerOwner = GetPlayerOwner())
     {
+        // CoA: a cooldown made longer is sent as the remaining time, the client does not extend a running one
+        if (cooldownModMs > 0 && IsAscensionClass(playerOwner->getClass()))
+        {
+            WorldPacket cooldownData;
+            _owner->BuildCooldownPacket(cooldownData, SPELL_COOLDOWN_FLAG_NONE, spellId, GetRemainingCooldown(spellId));
+            playerOwner->SendDirectMessage(&cooldownData);
+            return;
+        }
+
         WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
         data << uint32(spellId);
         data << _owner->GetGUID();

@@ -1581,8 +1581,11 @@ void WorldSession::HandleCancelMountAuraOpcode(WorldPacket& /*recv_data*/)
     if (!_player->IsMounted() || _player->IsInFlight())
         return;
 
-    // The client sends this with every cast while mounted; the Mechsuit is left through its own aura.
-    if (_player->IsInTinkerMechsuit())
+    // The client sends this with every cast while mounted; these combat mounts are left through their auras.
+    if (_player->IsInTinkerMechsuit() || _player->IsOnDivineSteed() ||
+        (_player->getClass() == CLASS_STARCALLER && !_player->IsInFlight() &&
+            ((_player->GetMountID() == 9991 && _player->HasAura(704772, _player->GetGUID())) ||
+                (_player->GetMountID() == 141231 && _player->HasAura(707752, _player->GetGUID())))))
         return;
 
     _player->Dismount();
@@ -1672,6 +1675,11 @@ void WorldSession::HandleRequestPetInfo(WorldPackets::Pet::RequestPetInfo& /*pac
         LOG_DEBUG("network.opcode", "WORLD: CMSG_REQUEST_PET_INFO");
         recv_data.hexlike();
     */
+
+    // CoA: a UI reload also clears the client's pet talent points; send them again
+    if (Pet* pet = _player->GetPet())
+        if (IsAscensionClass(_player->getClass()) && pet->getPetType() == HUNTER_PET)
+            _player->SendTalentsInfoData(true);
 
     if (Unit* charm = _player->GetCharm())
     {

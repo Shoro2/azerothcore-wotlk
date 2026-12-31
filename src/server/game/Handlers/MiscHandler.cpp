@@ -1585,7 +1585,7 @@ void WorldSession::HandleCancelMountAuraOpcode(WorldPacket& /*recv_data*/)
     if (_player->IsInTinkerMechsuit() || _player->IsOnDivineSteed() ||
         (_player->getClass() == CLASS_STARCALLER && !_player->IsInFlight() &&
             ((_player->GetMountID() == 9991 && _player->HasAura(704772, _player->GetGUID())) ||
-                (_player->GetMountID() == 141231 && _player->HasAura(707752, _player->GetGUID())))))
+                (_player->GetMountID() == 14349 && _player->HasAura(707752, _player->GetGUID())))))
         return;
 
     _player->Dismount();

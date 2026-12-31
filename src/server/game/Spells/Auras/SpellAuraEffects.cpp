@@ -737,6 +737,8 @@ void AuraEffect::CalculatePeriodic(Unit* caster, bool create, bool load)
 
     Player* modOwner = caster ? caster->GetSpellModOwner() : nullptr;
 
+    int32 const unmodifiedAmplitude = m_amplitude;
+
     // Apply casting time mods
     if (m_amplitude)
     {
@@ -749,6 +751,15 @@ void AuraEffect::CalculatePeriodic(Unit* caster, bool create, bool load)
             if (caster->HasAuraTypeWithAffectMask(SPELL_AURA_PERIODIC_HASTE, m_spellInfo) || m_spellInfo->HasAttribute(SPELL_ATTR5_SPELL_HASTE_AFFECTS_PERIODIC))
                 m_amplitude = int32(m_amplitude * caster->GetFloatValue(UNIT_MOD_CAST_SPEED));
         }
+    }
+
+    // FL: modifiers must not take the whole period. AuraEffect::Update adds the period until its timer is positive again,
+    // so a period of zero or less would keep the map thread in that loop forever.
+    if (m_amplitude <= 0)
+    {
+        LOG_ERROR("spells.aura", "Spell {} effect {}: modifiers changed the period from {} to {} ms, using {} ms",
+            GetId(), GetEffIndex(), unmodifiedAmplitude, m_amplitude, unmodifiedAmplitude);
+        m_amplitude = unmodifiedAmplitude;
     }
 
     if (load) // aura loaded from db

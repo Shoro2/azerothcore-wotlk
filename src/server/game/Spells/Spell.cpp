@@ -3887,6 +3887,9 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
     if (!sScriptMgr->CanPrepare(this, targets, triggeredByAura))
     {
         finish(false);
+        // no caller owns the spell, so its event frees it, like every other failed cast
+        _spellEvent = new SpellEvent(this);
+        m_caster->m_Events.AddEventAtOffset(_spellEvent, 1ms);
         return SPELL_FAILED_UNKNOWN;
     }
 
